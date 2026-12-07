@@ -15,8 +15,8 @@ jobs:
           - { os: windows-latest,   plat: windows-x86_64, exe: .exe, jeu: true }
           - { os: ubuntu-22.04,     plat: linux-x86_64,   exe: "",   jeu: true }
           - { os: ubuntu-22.04-arm, plat: linux-aarch64,  exe: "",   jeu: false }
-          - { os: macos-14,         plat: macos-aarch64,  exe: "",   jeu: false }
-          - { os: macos-13,         plat: macos-x86_64,   exe: "",   jeu: false }
+          - { os: macos-latest,     plat: macos-aarch64,  exe: "",   jeu: false }
+          - { os: macos-15-intel,   plat: macos-x86_64,   exe: "",   jeu: false }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
