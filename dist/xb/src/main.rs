@@ -20,12 +20,16 @@ mod composants;
 mod conf;
 mod coureur;
 mod connexion;
+mod dns;
 mod dossier;
 mod glyphes;
+mod gpg;
 mod historique;
 mod insta;
 mod js;
+mod liens;
 mod pi;
+mod presence;
 mod maj;
 mod modes;
 mod qr;
@@ -34,13 +38,15 @@ mod repliquer;
 mod sortie;
 mod term;
 mod tmux;
+mod usb;
+mod xer;
 mod xerbot;
 mod xion;
 mod xos;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const AVEC_VALEUR: [&str; 15] = ["boucle", "url", "nom", "jeton", "vers", "avec", "max", "max-fichier", "depuis", "cible", "contre", "fois", "machines", "ttl", "classe"];
+const AVEC_VALEUR: [&str; 28] = ["boucle", "url", "nom", "jeton", "vers", "avec", "max", "max-fichier", "depuis", "cible", "contre", "fois", "machines", "ttl", "classe", "port", "wifi", "mdp", "ssid", "ap-mdp", "carte", "cle", "pour", "duree", "cadre", "taille", "plein", "role"];
 
 #[derive(Default)]
 struct Args {
@@ -91,32 +97,23 @@ fn passer_ou_dire(brut: &[String]) -> i32 {
 }
 
 fn aide() {
-    println!("xb {VERSION} (Rust) : le CLI du xerboxion");
-    for l in [
-        "  xb                         la première fois : le QR ou un nom (le mode bion) ; puis le xer terminal",
-        "  xb init                    se connecter : un QR à scanner avec ton téléphone",
-        "  xb mode [nom]              bion, xion, xeroction, xerboxion, chill-tekk",
-        "  xb qr <texte>              un QR dans le terminal (--ascii)",
-        "  xb glyphes [noms]          portion, wormion, ion, tsoin, ploxion, trion, koin (--petit, --grand, --ascii)",
-        "  xb dossier                 ton dossier xerboxion : ploxions/, nexus/<labo>/",
-        "  xb xos                     tout le dossier en un xerboxion.xos (jamais un jeton)",
-        "  xb xos lire [fichier]      le relire ; xb xos <fichier> : le recréer ici",
-        "  xb redondance [nom]        le DNS suit la santé des machines (à blanc ; --appliquer)",
-        "  xb cartes                  les cartes branchées (Arduino, ESP, RP2040, STM32…) : la puce et l'outil pour la flasher",
-        "  xb installer [labo|core|jeu|tout|liste]   xb lui-même (sans rien), ou une pièce du xerboxion, vérifiée",
-        "  xb devenir coureur --jeton T   ce boxion devient un coureur du nexus (la moitié de la machine, ses builds et ses tests)",
-        "  xb repliquer [--classe compte|fichiers|reference] [--max 50G]   la copie complète de ton compte ici (rien n'est perdu, rien n'est effacé)",
-        "  xb xion [etat|arreter]     le core de cette machine, sans Internet (le xerminal, ta réplication)",
-        "  xb audit                   la part de Rust, la sécurité, l'avancement du core (--vers F : le JSON du ploxion rs-1)",
-        "  xb benchmark               la vitesse du labo, du serveur et d'ici (--contre <url> : deux cibles côte à côte)",
+    // (07.12, RS-7 : « l'aide, quel bourbier ») : l'essentiel, rangé ; « xb aide tout » pour tout (le xb JS compris)
+    let t = |s: &str| term::cyan(s);
+    println!();
+    println!("  {}  xb {VERSION}   {}", term::cyan("◈"), term::pale("l'outil du xerboxion"));
+    for (titre, lignes) in [
+        ("toi", vec![("xb login", "te connecter (un QR)"), ("xb maj", "tout mettre à jour"), ("xb --version", "les versions")]),
+        ("le xion", vec![("xb xion liens", "tes appareils, et par où les joindre"), ("xb xion veille --service", "cette machine dans ton xion"), ("xb xion adresse <nom>", "son nom public (un serveur)"), ("xb xion pi", "π de cette machine")]),
+        ("les consoles", vec![("xb tmux", "toutes tes consoles (ici et tes machines)"), ("xb tmux new <nom>", "une nouvelle console"), ("xb tmux add <nom>", "la partager avec ton xion"), ("xb tmux <console> <texte>", "lui écrire")]),
+        ("ta machine", vec![("xb xer", "xb labo, le xer"), ("xb usb", "ta clé USB (santé, réplication)"), ("xb xerbot", "les cartes et les xerbots"), ("xb bench · xb audit", "mesurer")]),
+        ("xeroction", vec![("xb dns", "ta zone DNS"), ("xb gpg · xb xion cle", "ta clé"), ("xb repliquer", "ton compte ici, en entier")]),
     ] {
-        println!("{l}");
+        println!("\n  {}", term::pale(titre));
+        for (c, d) in lignes {
+            println!("    {:<30} {}", t(c), d);
+        }
     }
-    if js::chemin_mjs().is_some() {
-        println!("{}", term::pale("  le reste : le xb JS (xb aide là-bas) :"));
-        println!();
-        let _ = js::passer(&["aide".to_string()], false);
-    }
+    println!("\n  {}\n", term::pale("tout le reste : xb aide tout"));
 }
 
 fn main() {
@@ -139,7 +136,12 @@ fn main() {
     let code = match cmd {
         "" if a.a("version") => {
             // (07.12) « 1.86.0 » seul prêtait à confusion avec le xb JS (1.86.1) : on dit les deux
-            println!("xb {VERSION} (Rust){}", js::chemin_mjs().map(|_| " · les commandes pas encore portées : le xb JS (xb maj met les deux à jour)").unwrap_or(""));
+            println!();
+            println!("  {}  xb {}   {}", term::cyan("◈"), term::gras(VERSION), term::pale("Rust · un seul binaire"));
+            if let Some(v) = js::version() {
+                println!("  {}  xb {}  {}", term::pale("◇"), v, term::pale("JS · les commandes pas encore portées en Rust"));
+            }
+            println!();
             0
         }
         "" if a.a("help") => {
@@ -148,6 +150,10 @@ fn main() {
         }
         "-v" => {
             println!("{VERSION}");
+            0
+        }
+        "-h" | "aide" | "help" if a.pos.get(1).map(|s| s == "tout").unwrap_or(false) => {
+            let _ = js::passer(&["aide".to_string()], false);
             0
         }
         "-h" | "aide" | "help" => {
@@ -278,11 +284,76 @@ fn main() {
         }
         "audit" => audit::lancer(a.v("vers"), json_out),
         "insta" if a.pos.get(1).map(|s| s == "sons").unwrap_or(false) => insta::lancer(a.pos.get(2).map(|s| s.as_str()), a.v("duree").and_then(|d| d.parse().ok()).unwrap_or(90), a.v("depuis").and_then(|d| d.parse().ok()).unwrap_or(1)),
-        "xion" if a.pos.get(1).map(|s| s == "tmux").unwrap_or(false) => tmux::lancer(&a.pos[2..]),
+        "xion" if a.pos.get(1).map(|s| s == "ssh-tmux").unwrap_or(false) => presence::ssh_tmux(),
+        "xion" if a.pos.get(1).map(|s| s == "tor").unwrap_or(false) => presence::tor(),
+        "xion" if a.pos.get(1).map(|s| s == "adresse" || s == "addresse" || s == "address").unwrap_or(false) && a.pos.len() >= 3 => {
+            // (07.12) l'adresse doit mener à CETTE machine : n1.j0bot.ch menait au labo, et tes appareils joignaient deux fois la même
+            let nom = a.pos[2].clone();
+            let ips_cible: Vec<String> = std::net::ToSocketAddrs::to_socket_addrs(&(nom.as_str(), 22)).map(|v| v.map(|x| x.ip().to_string()).collect()).unwrap_or_default();
+            let moi = presence::ips_publiques();
+            if !ips_cible.is_empty() && !moi.is_empty() && !ips_cible.iter().any(|i| moi.contains(i)) && !a.a("force") {
+                println!("  ✗ {nom} mène à {} : ce n'est pas cette machine ({}). Rien n'est changé (--force si tu es sûr)", ips_cible.join(", "), moi.join(", "));
+                1
+            } else {
+                let mut k = conf::lire();
+                k.insert("adresse".into(), serde_json::Value::String(nom));
+                let _ = conf::ecrire(&k);
+                println!("  ✓ cette machine se joint par {}", presence::adresse_ssh());
+                0
+            }
+        }
+        // xb xion veille [--service] [--role boxion|xerboxion|cubion|xerbot|…] : chaque objet du xion s'y annonce avec son rôle
+        "xion" if a.pos.get(1).map(|s| s == "veille").unwrap_or(false) => {
+            if let Some(r) = a.v("role") {
+                let mut k = conf::lire();
+                k.insert("role".into(), serde_json::Value::String(r));
+                let _ = conf::ecrire(&k);
+            }
+            presence::veille(a.a("installer") || a.a("service"))
+        }
+        "xion" if a.pos.get(1).map(|s| s == "liens").unwrap_or(false) => liens::liens(a.pos.get(2).map(|s| s.as_str())),
+        // xb tmux add <nom> <user@hôte> : une machine distante ; xb tmux add <session> : une console d'ici, pour la joindre d'ailleurs
+        // (« xb tmux xion add … » pareil)
+        // (07.12) une option (--help, --quoi que ce soit) n'envoie JAMAIS rien : le parseur la retire des positions, il ne resterait que le texte
+        // (07.12, RS-7 : « xb xion tmux et xb tmux xion font des trucs différents ; le texte devrait partir comme un commit, entre guillemets »)
+        // une seule grammaire : xb tmux … = xb xion tmux … ; seul « send » envoie
+        "tmux" => tmux::commande(&a.pos[1..], !a.opts.is_empty()),
+        "xion" if a.pos.get(1).map(|s| s == "tmux").unwrap_or(false) => tmux::commande(&a.pos[2..], !a.opts.is_empty()),
+        "xion" if a.pos.get(1).map(|s| matches!(s.as_str(), "send" | "envoyer" | "dire")).unwrap_or(false) => tmux::send(&a.pos[2..]),
+        "gpg" => gpg::lancer(),
+        "dns" => dns::lancer(&a.pos[1..], a.v("ttl").and_then(|t| t.parse().ok()).unwrap_or(300)),
+        "usb" if a.pos.len() == 1 => usb::lister(a.v("cle")),
+        "usb" if a.pos.get(1).map(|s| s == "planifier").unwrap_or(false) => usb::planifier(&a.pos[2..].join(" "), a.v("cle"), a.v("pour")),
+        "usb" if a.pos.get(1).map(|s| s == "maj").unwrap_or(false) => usb::maj(a.v("cle")),
+        "usb" if a.pos.get(1).map(|s| s == "repliquer" || s == "sync").unwrap_or(false) => usb::repliquer(a.v("cle")),
+        "usb" if a.pos.get(1).map(|s| s == "veille").unwrap_or(false) => usb::veille(a.a("installer")),
+        "usb" if a.pos.get(1).map(|s| s == "lancer").unwrap_or(false) => {
+            for c in a.v("cle").map(|c| vec![std::path::PathBuf::from(c)]).unwrap_or_else(usb::cles) {
+                println!("  {} : {} script(s)", c.display(), usb::lancer_scripts(&c));
+            }
+            0
+        }
         "xion" if a.pos.get(1).map(|s| s == "pi" || s == "π").unwrap_or(false) => pi::lancer(),
         "xion" if a.pos.get(1).map(|s| s == "historique").unwrap_or(false) => historique::lancer(&a.pos[2..]),
         "xion" if a.pos.get(1).map(|s| s == "cle" || s == "clé").unwrap_or(false) => historique::cle(a.pos.get(2).map(|s| s.as_str())),
-        "xion" => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
+        "xion" if a.a("help") || a.a("aide") || a.pos.get(1).map(|s| s == "aide").unwrap_or(false) => {
+            println!("  xb xion            le core local (sans Internet) · etat · arreter");
+            println!("  xb xion pi         les chiffres de π de cette machine");
+            println!("  xb xion tmux …     les consoles (xb tmux --help)");
+            println!("  xb xion liens [x]  les chemins vers les xions, mesurés · xb xion dire <x> <texte>");
+            println!("  xb xion cle <publique.asc> · xb xion historique [lire | copier <dossier>]");
+            0
+        }
+        // le core : seulement pour ses mots à lui ; un autre mot (une faute) montre l'aide au lieu de lancer le core
+        "xion" if a.pos.len() == 1 || a.pos.get(1).map(|s| matches!(s.as_str(), "demarrer" | "démarrer" | "etat" | "état" | "arreter" | "arrêter" | "stop")).unwrap_or(false) => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
+        "xion" => {
+            let mot = a.pos.get(1).cloned().unwrap_or_default();
+            let mots = ["pi", "tmux", "liens", "send", "veille", "adresse", "tor", "cle", "historique", "etat", "arreter"];
+            let proche = mots.iter().find(|m| { let (x, y) = (m.as_bytes(), mot.as_bytes()); x.len().abs_diff(y.len()) <= 1 && x.iter().zip(y).filter(|(p, q)| p != q).count() <= 1 || mot.starts_with(*m) || m.starts_with(&mot) });
+            println!("  ✗ xb xion {mot} : je ne connais pas ce mot{}", proche.map(|p| format!(" ; tu voulais « xb xion {p} » ?")).unwrap_or_default());
+            println!("    {}", term::pale("xb xion --help"));
+            1
+        }
         "repliquer" | "replication" | "réplication" => repliquer::lancer(repliquer::Opts {
             boucle: a.v("boucle").and_then(|n| n.parse().ok()),
             classe: a.v("classe"),
@@ -314,6 +385,8 @@ fn main() {
         }
         // (07.12, RS-7 : « xb c'est encore nul pour reconnaître les cartes ») : avant de flasher le croquis du xerbot (fait pour la MKR WiFi
         // 1010), on regarde ce qui est vraiment branché ; une autre carte (une ESP derrière un FTDI…) = on s'arrête et on le dit
+        "xer" | "labo" if a.pos.len() == 1 || a.pos.get(1).map(|s| s == "ouvrir").unwrap_or(false) => xer::lancer(a.a("classique"), a.v("cadre"), a.v("taille"), a.v("plein").or_else(|| a.a("tous").then(|| "tous".to_string()))),
+        "xerbot" if a.pos.get(1).map(|s| s == "wifi").unwrap_or(false) => xerbot::wifi(a.v("port"), a.v("ssid"), a.v("mdp")),
         "xerbot" if a.pos.len() == 1 || a.pos.get(1).map(|s| s == "liste" || s == "chercher").unwrap_or(false) => xerbot::lister(),
         // (07.12) une ESP branchée (et pas de MKR) : le xion de l'ESP8266
         "xerbot" if a.pos.get(1).map(|s| s == "flasher").unwrap_or(false)

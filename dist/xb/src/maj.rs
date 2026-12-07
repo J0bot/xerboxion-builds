@@ -19,6 +19,10 @@ fn nom_binaire() -> Option<&'static str> {
 }
 
 fn lire(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    // Sécu (n1, 07.12) : un binaire ne vient jamais d'une adresse http distante (MITM → code exécuté).
+    if !crate::conf::url_sure(url) {
+        return Err(format!("{url} : refusé (https obligatoire pour un téléchargement)"));
+    }
     let r = ureq::get(url).timeout(std::time::Duration::from_secs(120)).call().map_err(|e| format!("{url} : {e}"))?;
     let mut v = vec![];
     r.into_reader().take(max).read_to_end(&mut v).map_err(|e| e.to_string())?;
@@ -29,6 +33,9 @@ fn lire(url: &str, max: u64) -> Result<Vec<u8>, String> {
 pub fn nettoyer() {
     if let Ok(moi) = std::env::current_exe() {
         let _ = std::fs::remove_file(moi.with_extension("ancien"));
+        for n in 1..50 {
+            let _ = std::fs::remove_file(moi.with_extension(format!("ancien-{n}")));
+        }
     }
 }
 
@@ -45,11 +52,15 @@ pub fn lancer(brut: &[String]) -> i32 {
     };
     let moi = std::env::current_exe().unwrap_or_else(|_| crate::sortie::stop("je ne trouve pas mon propre exécutable"));
     let actuel = std::fs::read(&moi).map(|b| format!("{:x}", Sha256::digest(&b))).unwrap_or_default();
+    println!();
+    let source = base.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
     if actuel == attendu {
-        println!("  ✓ xb (Rust) est à jour ({})", &attendu[..16.min(attendu.len())]);
+        println!("  {}  xb {}   {}   {}", crate::term::cyan("◈"), crate::term::gras(env!("CARGO_PKG_VERSION")), crate::term::vert("à jour"), crate::term::pale(&format!("sha256 {} · de {source}", &attendu[..16.min(attendu.len())])));
     } else {
-        println!("  ◌ le nouveau xb (Rust) : {nom}…");
+        println!("  {}  xb {}   {}", crate::term::cyan("◌"), crate::term::gras(env!("CARGO_PKG_VERSION")), crate::term::pale("la nouvelle version arrive…"));
+        let att = crate::term::Attente::new(&format!("je télécharge {nom} depuis {source}…"));
         let b = lire(&format!("{base}/downloads/xb-rust/{nom}"), 64 << 20).unwrap_or_else(|e| crate::sortie::stop(&e));
+        drop(att);
         let vu = format!("{:x}", Sha256::digest(&b));
         if vu != attendu {
             crate::sortie::stop(&format!("empreinte fausse ({} au lieu de {}) : rien n'est remplacé", &vu[..16], &attendu[..16.min(attendu.len())]));
@@ -65,21 +76,43 @@ pub fn lancer(brut: &[String]) -> i32 {
         }
         // Windows : on ne peut pas écraser un .exe en marche, mais on peut le renommer
         if cfg!(windows) {
+            // (07.12) l'ancien « xb.ancien » peut être encore en marche (une veille en fond) : on ne peut ni l'effacer ni l'écraser ;
+            // on prend alors un nom libre (xb.ancien-<n>), effacé au prochain lancement quand plus rien ne l'utilise
             let _ = std::fs::remove_file(moi.with_extension("ancien"));
-            if let Err(e) = std::fs::rename(&moi, moi.with_extension("ancien")) {
-                crate::sortie::stop(&format!("renommer l'ancien xb : {e}"));
+            let mut cible = moi.with_extension("ancien");
+            let mut n = 1;
+            while cible.exists() && n < 50 {
+                cible = moi.with_extension(format!("ancien-{n}"));
+                n += 1;
+            }
+            if let Err(e) = std::fs::rename(&moi, &cible) {
+                crate::sortie::stop(&format!("renommer l'ancien xb : {e} ; le nouveau est prêt à côté : {}", neuf.display()));
             }
         }
         if let Err(e) = std::fs::rename(&neuf, &moi) {
             crate::sortie::stop(&format!("poser le nouveau xb : {e}"));
         }
-        println!("  ✓ xb (Rust) mis à jour ({})", &vu[..16]);
+        println!("  {}  xb       {}   {}", crate::term::cyan("◈"), crate::term::vert("mis à jour"), crate::term::pale(&format!("sha256 {} vérifiée · de {source}", &vu[..16])));
     }
-    // la partie JS, tant qu'elle existe (les commandes pas encore portées)
+    // la partie JS, tant qu'elle existe (les commandes pas encore portées) : on la met à jour sans bruit et on la résume en une ligne
     if crate::js::chemin_mjs().is_some() {
-        println!("  ◌ la partie JS (les commandes pas encore en Rust)…");
-        return crate::js::passer(brut, false).unwrap_or(0);
+        match crate::js::passer_capture(brut) {
+            Some((0, t)) => {
+                let v = t.split_whitespace().find(|m| m.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && m.contains('.')).unwrap_or("").trim_end_matches(':').to_string();
+                let neuf = t.contains("mis à jour") || t.contains("installé");
+                let v = crate::js::version().unwrap_or(v);
+                println!("  {}  xb {}  {}  {}", crate::term::pale("◇"), v, crate::term::vert(if neuf { "mis à jour" } else { "à jour" }), crate::term::pale("JS · les commandes pas encore portées"));
+            }
+            Some((c, t)) => {
+                println!("  {}  les commandes pas encore en Rust : la mise à jour a échoué (code {c})", crate::term::jaune("◇"));
+                for l in t.lines().filter(|l| !l.trim().is_empty()).take(4) {
+                    println!("       {}", crate::term::pale(l.trim()));
+                }
+            }
+            None => {}
+        }
     }
+    println!();
     0
 }
 
@@ -200,4 +233,23 @@ pub fn installer() -> i32 {
     }
     println!("  ensuite : xb maj (il se remplace lui-même)");
     0
+}
+
+/// Le nom publié du xb de cette machine (pour la clé USB : <clé>/xerboxion/bin/<nom>).
+pub fn plateforme_xb() -> String {
+    nom_binaire().unwrap_or("xb-linux-x86_64").to_string()
+}
+
+/// L'empreinte publiée d'un binaire du catalogue (None : hors ligne).
+pub fn sha_publie(nom: &str) -> Option<String> {
+    let base = crate::conf::url(&crate::conf::lire());
+    lire(&format!("{base}/downloads/xb-rust/{nom}.sha256"), 256).ok().map(|b| String::from_utf8_lossy(&b).split_whitespace().next().unwrap_or("").to_lowercase())
+}
+
+/// Un binaire du catalogue, son empreinte vérifiée (None : hors ligne ou empreinte fausse).
+pub fn telecharger_verifie(nom: &str) -> Option<Vec<u8>> {
+    let attendu = sha_publie(nom)?;
+    let base = crate::conf::url(&crate::conf::lire());
+    let b = lire(&format!("{base}/downloads/xb-rust/{nom}"), 64 << 20).ok()?;
+    (format!("{:x}", Sha256::digest(&b)) == attendu).then_some(b)
 }

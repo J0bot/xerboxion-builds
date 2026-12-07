@@ -607,8 +607,10 @@ pub fn recreer(f: &Path, args_js: &[String], sans_natif: bool) -> i32 {
     let avant = k.clone();
     let m = |c: &str| lu.meta.get(c).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let nx = m("nexus");
-    if conf::chaine(&k, "url").is_none() && (nx.starts_with("https://") || nx.starts_with("http://")) {
-        k.insert("url".into(), json!(nx.trim_end_matches('/')));
+    // Sécu (n1, 07.12) : un .xos reçu ne choisit JAMAIS le nexus (sinon xb maj / xb init partiraient
+    // chez celui qui l'a fabriqué). On le montre ; c'est toi qui le poses avec xb init --url.
+    if conf::chaine(&k, "url").is_none() && conf::url_sure(&nx) {
+        println!("  ◇ ce .xos vient du nexus {} : pour t'y connecter, xb init --url {}", nx.trim_end_matches('/'), nx.trim_end_matches('/'));
     }
     let b = conf::propre_nom(&m("bion"));
     if conf::nom_bion(&k).is_none() && !b.is_empty() {

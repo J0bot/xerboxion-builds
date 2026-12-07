@@ -16,6 +16,12 @@ pub fn agent(secondes: u64) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(secondes)).user_agent(&format!("xb/{VERSION}")).build()
 }
 
+/// Sécu (n1, 07.12) : l'agent des requêtes qui portent un jeton (X-Xer-Jeton). Aucune redirection :
+/// ureq ne retire qu'Authorization et Cookie en redirigeant, X-Xer-Jeton serait parti vers l'autre hôte.
+pub fn agent_jeton(secondes: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(secondes)).user_agent(&format!("xb/{VERSION}")).redirects(0).build()
+}
+
 /// Une réponse : le code HTTP et le corps JSON (Null s'il n'en est pas). Err : le réseau.
 pub fn requete(r: ureq::Request, corps: Option<&Value>) -> Result<(u16, Value), String> {
     let r = r.set("Accept", "application/json");
@@ -151,8 +157,8 @@ pub struct Init {
 pub fn init(o: Init) -> Result<(), String> {
     let avant = conf::lire();
     let url = o.url.clone().unwrap_or_else(|| conf::url(&avant)).trim_end_matches('/').to_string();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("adresse : http(s)://…".into());
+    if !conf::url_sure(&url) {
+        return Err("adresse : https://… (http:// seulement vers cette machine : le jeton passerait en clair)".into());
     }
     println!("{} : ton dossier xerboxion : {}", term::cyan(&format!("{} xb {VERSION}", term::sym("◇", "<>"))), conf::home().display());
     let mut miroir: Option<Value> = avant.get("miroir").cloned();
@@ -171,7 +177,7 @@ pub fn init(o: Init) -> Result<(), String> {
     if !jeton_ok(&jeton) {
         return Err("ça ne ressemble pas à un jeton (xj_ + 48 caractères hexa)".into());
     }
-    let (code, r) = requete(agent(20).get(&format!("{url}/atelier/queue")).set("X-Xer-Jeton", &jeton), None).map_err(|e| format!("réseau : {e} ({url})"))?;
+    let (code, r) = requete(agent_jeton(20).get(&format!("{url}/atelier/queue")).set("X-Xer-Jeton", &jeton), None).map_err(|e| format!("réseau : {e} ({url})"))?;
     match code {
         200 => {}
         401 => return Err("jeton refusé (inconnu ou révoqué)".into()),

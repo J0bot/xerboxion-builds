@@ -70,6 +70,20 @@ pub fn nom_bion(k: &Map<String, Value>) -> Option<String> {
     k.get("bion").and_then(|b| b.get("nom")).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
 }
 
+/// Sécu (n1, 07.12) : une adresse de nexus acceptable pour un jeton ou un binaire : https, ou
+/// http seulement vers cette machine (localhost, 127.0.0.1, [::1], *.localhost).
+pub fn url_sure(u: &str) -> bool {
+    if u.starts_with("https://") {
+        return true;
+    }
+    let Some(reste) = u.strip_prefix("http://") else { return false };
+    let hote = reste.split(['/', '?', '#']).next().unwrap_or("");
+    let hote = hote.rsplit('@').next().unwrap_or("");
+    let nom = if let Some(r) = hote.strip_prefix('[') { r.split(']').next().unwrap_or("") } else { hote.split(':').next().unwrap_or("") };
+    let nom = nom.to_ascii_lowercase();
+    nom == "localhost" || nom == "127.0.0.1" || nom == "::1" || nom.ends_with(".localhost")
+}
+
 pub fn url(k: &Map<String, Value>) -> String {
     chaine(k, "url").unwrap_or("https://labo.j0bot.ch").trim_end_matches('/').to_string()
 }

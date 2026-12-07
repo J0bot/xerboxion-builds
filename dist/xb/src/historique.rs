@@ -15,7 +15,7 @@ use crate::{conf, term};
 use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn dossier() -> PathBuf {
     conf::home().join("xion").join("historique")
@@ -28,7 +28,14 @@ fn empreinte() -> Option<String> {
 /// Ajoute une entrée (chiffrée). Silencieux si tout va bien ; dit une fois pourquoi rien n'est gardé.
 pub fn ajouter(quoi: &str, texte: &str) {
     let Some(fpr) = empreinte() else {
-        eprintln!("  {}", term::pale("◌ historique du xion non gardé : pose ta clé publique (xb xion cle <fichier.asc>)"));
+        // le rappel : une fois par jour, pas à chaque envoi
+        let f = conf::home().join("etat").join("rappel-cle");
+        let vieux = std::fs::metadata(&f).and_then(|m| m.modified()).map(|t| t.elapsed().map(|d| d.as_secs() > 86400).unwrap_or(true)).unwrap_or(true);
+        if vieux {
+            eprintln!("  {}", term::pale("◌ historique du xion non gardé : pose ta clé publique (xb xion cle <fichier.asc>) ; rappel une fois par jour"));
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            let _ = std::fs::write(&f, "");
+        }
         return;
     };
     let d = dossier();
@@ -38,7 +45,7 @@ pub fn ajouter(quoi: &str, texte: &str) {
     let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_nanos()).unwrap_or(0);
     let entree = serde_json::json!({"t": conf::maintenant(), "machine": machine(), "quoi": quoi, "texte": texte}).to_string();
     let sortie = d.join(format!("{maintenant}.gpg"));
-    let enfant = Command::new("gpg").args(["--batch", "--yes", "--quiet", "--trust-model", "always", "--encrypt", "--recipient", &fpr, "--output"]).arg(&sortie).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let enfant = crate::gpg::cmd().args(["--batch", "--yes", "--quiet", "--trust-model", "always", "--encrypt", "--recipient", &fpr, "--output"]).arg(&sortie).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
     let ok = match enfant {
         Ok(mut e) => {
             if let Some(mut i) = e.stdin.take() {
@@ -66,8 +73,32 @@ pub fn cle(fichier: Option<&str>) -> i32 {
         }
         return 0;
     };
+    // (07.12) PowerShell écrit « > » en UTF-16 : gpg ne le lit pas. On ramène le fichier en UTF-8 (une copie, à côté de la config).
+    let brut = std::fs::read(f).unwrap_or_default();
+    let utf8 = if brut.starts_with(&[0xFF, 0xFE]) || brut.starts_with(&[0xFE, 0xFF]) {
+        let le = brut[0] == 0xFF;
+        let u: Vec<u16> = brut[2..].chunks(2).map(|c| if le { u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)]) } else { u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]) }).collect();
+        Some(String::from_utf16_lossy(&u).into_bytes())
+    } else if brut.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        Some(brut[3..].to_vec())
+    } else {
+        None
+    };
+    let copie;
+    let f: &str = match utf8 {
+        Some(b) => {
+            copie = conf::home().join("etat").join("cle-publique.asc");
+            let _ = std::fs::create_dir_all(copie.parent().unwrap());
+            if std::fs::write(&copie, b).is_err() {
+                println!("  ✗ {} ne s'écrit pas", copie.display());
+                return 1;
+            }
+            copie.to_str().unwrap_or(f)
+        }
+        None => f,
+    };
     // l'empreinte de la clé du fichier, sans rien importer d'abord
-    let o = Command::new("gpg").args(["--batch", "--with-colons", "--import-options", "show-only", "--import", f]).output();
+    let o = crate::gpg::cmd().args(["--batch", "--with-colons", "--import-options", "show-only", "--import", f]).output();
     let Ok(o) = o else {
         println!("  ✗ gpg n'est pas là : installe-le (Windows : Gpg4win ; Linux : gnupg)");
         return 1;
@@ -81,7 +112,7 @@ pub fn cle(fichier: Option<&str>) -> i32 {
         println!("  ✗ aucune clé publique lisible dans {f}");
         return 1;
     };
-    let ok = Command::new("gpg").args(["--batch", "--quiet", "--import", f]).status().map(|s| s.success()).unwrap_or(false);
+    let ok = crate::gpg::cmd().args(["--batch", "--quiet", "--import", f]).status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         println!("  ✗ gpg n'a pas importé la clé");
         return 1;
@@ -112,7 +143,7 @@ pub fn lancer(args: &[String]) -> i32 {
         }
         Some("lire") => {
             for p in entrees() {
-                match Command::new("gpg").args(["--batch", "--quiet", "--decrypt"]).arg(&p).stderr(Stdio::null()).output() {
+                match crate::gpg::cmd().args(["--batch", "--quiet", "--decrypt"]).arg(&p).stderr(Stdio::null()).output() {
                     Ok(o) if o.status.success() => {
                         let j: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
                         println!("  {} {} · {} · {}", j["t"].as_str().unwrap_or(""), j["machine"].as_str().unwrap_or(""), j["quoi"].as_str().unwrap_or(""), j["texte"].as_str().unwrap_or(""));

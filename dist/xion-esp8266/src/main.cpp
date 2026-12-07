@@ -1,24 +1,24 @@
-// Le xion de l'ESP8266 (xion-3), 07.12.2026. RS-7 : « dans le xion il y a tout : la partie proche, le Wi-Fi, l'ESP-NOW, l'UART… ».
-// Ce qu'il fait, sans rien d'autre :
-//   · le Wi-Fi : il rejoint ton réseau (XION_WIFI) ; sinon il ouvre son point d'accès « <nom> » (mot de passe XION_AP_MDP) ;
-//   · il se nomme : <nom>.local (mDNS) ;
-//   · il se signale : un « bonjour » en UDP (port 8731, diffusion) toutes les 5 s, que xb xerbot écoute ;
-//   · la partie proche : ESP-NOW, un « bonjour » diffusé toutes les 5 s, et la liste des voisins entendus (MAC, signal, quand) ;
-//   · HTTP : / (qui il est, ses voisins, en JSON) et /healthz ;
-//   · l'UART (115200) : son état en JSON toutes les 10 s, et « ? » pour le demander.
-//   · CubionLink v0 (la base du xion : entre les cubions ; spec d'origine : J0bot/cubion, software/protocol/CubionLink-v0.md, mars 2026),
-//     transporté par ESP-NOW (la spec est indépendante du transport ; RS-485 sur les faces des cubions) :
-//       HELLO  [MAGIC 0x3141592653589793 : 8][PI_DEPTH : 1][CFC_VERSION : 1][PROTOCOL_VERSION : 1][UID : 16][RESSOURCES : 8][CHECKSUM : 2]
-//              π ouvre le premier message ; PI_DEPTH = les chiffres de π vérifiés, UN DE PLUS PAR ANNÉE (voir dessous) ;
-//              deux cubions descendent à la profondeur commune ; réponse à un HELLO nouveau en moins de 200 ms.
-//       les autres paquets : [MAGIC : 8][TYPE : 1][TTL : 1][SRC_UID : 16][DST_UID : 16][…] ; HEARTBEAT toutes les 100 ms ; 5 manqués (500 ms)
-//              = débranché → GOODBYE [UID perdu] ; TTL 64, décrémenté à chaque relais.
-//     PI_DEPTH (RS-7, 07.12) = l'année − 2000 : 26 en 2026, 27 au 1er janvier 2027 à minuit (heure de Zurich, le même instant pour tous) ;
-//     gardé en EEPROM ; +1 SEULEMENT si l'appareil passe le Nouvel An allumé et à l'heure (NTP) : un xerbot oublié reste à son nombre, qui
-//     le date. Au-delà de 16 chiffres (le MAGIC), un paquet PI (TYPE 0x04) porte les chiffres 17 à la profondeur, pour la vérification.
-//     Toujours un écran qui le montre : l'OLED (SH1106 ou SSD1306, I2C 0x3C, D2 = SDA, D1 = SCL) si elle est là, la page HTTP, xb xerbot.
-//     Ajouts v0 de ce firmware (la spec ne les fixe pas) : CHECKSUM = CRC-16/CCITT-FALSE des 35 octets d'avant ; TYPE 0x02 HEARTBEAT,
-//     0x03 GOODBYE ; un HELLO se reconnaît à sa longueur (37 octets) ; UID = la MAC + l'identifiant de la puce (pas de ROM DS28E07 ici).
+// Xion reference firmware for the ESP8266 (Wemos D1 mini). Spec: https://github.com/J0bot/xion
+//
+//   Wi-Fi     joins XION_WIFI if given, else opens its own access point named after the device (password XION_AP_MDP, 8+ chars)
+//   name      <name>.local (mDNS)
+//   beacon    its status as JSON, broadcast in UDP on port 8731 every 5 s (what `xb xerbot` listens to)
+//   HTTP      /  (status JSON: identity, CubionLink, neighbours)   /healthz
+//   UART      115200 baud: status JSON every 10 s; commands, one per line: "?" (status), "ping", "wifi <ssid><TAB><password>" (stored
+//             in EEPROM, then reboot; `xb xerbot wifi` sends this computer's Wi-Fi), "wifi-oublier"
+//   commands  the same commands over HTTP: /cmd?l=<command> (Wi-Fi changes are refused there: serial only, the board in hand)
+//   nearby    CubionLink v0.2 over ESP-NOW (https://github.com/J0bot/cubion, software/protocol/CubionLink-v0.md):
+//               HELLO [MAGIC 0x3141592653589793 : 8][PI_DEPTH : 1][CFC_VERSION : 1][PROTOCOL_VERSION : 1][UID : 16][RESOURCES : 8][CRC : 2]
+//               other packets [MAGIC : 8][TYPE : 1][TTL : 1][SRC_UID : 16][DST_UID : 16][...]
+//               0x02 HEARTBEAT every 100 ms, 0x03 GOODBYE after 500 ms of silence, 0x04 PI (the digits beyond 16)
+//   π         PI_DEPTH = year - 2000, stored in EEPROM; +1 only when the device crosses New Year (00:00 Europe/Zurich) powered on and
+//             time-synchronised (NTP): a forgotten device keeps its count, which dates it. 9,080 digits of π in flash (pi_chiffres.h).
+//   screen    an I2C OLED (SH1106/SSD1306 at 0x3C, D2 = SDA, D1 = SCL) always shows the π count and the year
+//   UID       no ID ROM on this board: the MAC (6 bytes) + the chip id (4 bytes), zero-padded, last byte 0x82
+//
+// Build and flash: `xb xerbot flasher [--wifi NAME --mdp PASSWORD] [--nom xion-3]`, or PlatformIO directly
+// (XION_NOM, XION_WIFI, XION_MDP, XION_AP_MDP as environment variables). Passwords never go into a file.
+// No maintained Rust toolchain exists for the ESP8266; the ESP32 family gets the Rust implementation.
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
 #include <ESP8266WebServer.h>
@@ -56,6 +56,10 @@ int anneeVue = 0;                     // l'année vue à l'heure pendant CE dém
 const uint8_t T_PI = 0x04;
 U8G2_SH1106_128X64_NONAME_F_HW_I2C *oled = nullptr;
 struct Memo { uint32_t magic; uint16_t depth; uint16_t annee; };
+// le Wi-Fi reçu par le port série (xb xerbot wifi) : en EEPROM, à l'octet 16 ; il passe avant celui de la compilation
+struct WifiMemo { uint32_t magic; char ssid[33]; char mdp[65]; };
+WifiMemo wifiMemo;
+String ligne;
 uint8_t piByte() { return piDepth > 255 ? 255 : (uint8_t)piDepth; }
 #define PI_DEPTH piByte()
 const uint8_t CFC_VERSION = 0, PROTOCOL_VERSION = 0, T_HEARTBEAT = 0x02, T_GOODBYE = 0x03, LONG_HELLO = 37;
@@ -170,13 +174,45 @@ String etat() {
   return s + "]}";
 }
 
+// Une commande (une ligne), d'où qu'elle vienne : le port série (serie = vrai) ou HTTP (/cmd?l=…). Le Wi-Fi ne se change que par le port
+// série : il faut tenir la carte en main ; par le réseau, n'importe qui sur le même Wi-Fi pourrait la débrancher de son réseau.
+String commande(const String &ligne, bool serie) {
+  if (ligne == "?" || ligne == "etat") return etat();
+  if (ligne == "ping") return "{\"pong\":" + String(millis()) + "}";
+  if (ligne.startsWith("wifi ") || ligne == "wifi-oublier") {
+    if (!serie) return "{\"refuse\":\"le Wi-Fi se change par le port série\"}";
+    if (ligne == "wifi-oublier") {
+      memset(&wifiMemo, 0, sizeof wifiMemo); EEPROM.put(16, wifiMemo); EEPROM.commit();
+      Serial.println("{\"ok\":\"wifi-oublier\"}");
+      delay(200);
+      ESP.restart();
+    }
+    int tab = ligne.indexOf('\t');
+    String ss = tab > 5 ? ligne.substring(5, tab) : ligne.substring(5);
+    String mp = tab > 5 ? ligne.substring(tab + 1) : "";
+    memset(&wifiMemo, 0, sizeof wifiMemo);
+    wifiMemo.magic = 0x57494649;
+    ss.toCharArray(wifiMemo.ssid, sizeof wifiMemo.ssid);
+    mp.toCharArray(wifiMemo.mdp, sizeof wifiMemo.mdp);
+    EEPROM.put(16, wifiMemo); EEPROM.commit();
+    Serial.println("{\"ok\":\"wifi\",\"ssid\":\"" + ss + "\"}");   // jamais le mot de passe
+    delay(200);
+    ESP.restart();
+  }
+  if (ligne.length() == 0) return "";
+  return "{\"inconnu\":\"" + ligne + "\"}";
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
+  EEPROM.begin(160);
+  EEPROM.get(16, wifiMemo);
+  bool wifiRecu = wifiMemo.magic == 0x57494649 && wifiMemo.ssid[0];
   WiFi.mode(WIFI_AP_STA);
   WiFi.hostname(nom);
-  if (strlen(XION_WIFI)) {
-    WiFi.begin(XION_WIFI, XION_MDP);
+  if (wifiRecu || strlen(XION_WIFI)) {
+    if (wifiRecu) WiFi.begin(wifiMemo.ssid, wifiMemo.mdp); else WiFi.begin(XION_WIFI, XION_MDP);
     for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -189,10 +225,10 @@ void setup() {
   MDNS.begin(nom.c_str());
   MDNS.addService("xion", "tcp", 80);
   web.on("/", []() { web.send(200, "application/json", etat()); });
+  web.on("/cmd", []() { web.send(200, "application/json", commande(web.arg("l"), false)); });
   web.on("/healthz", []() { web.send(200, "application/json", "{\"status\":\"ok\",\"nom\":\"" + nom + "\"}"); });
   web.begin();
   udp.begin(PORT_BONJOUR);
-  EEPROM.begin(64);
   Memo mm; EEPROM.get(0, mm);
   if (mm.magic == 0x3141) piDepth = mm.depth; else { mm = {0x3141, piDepth, (uint16_t)ANNEE_FW}; EEPROM.put(0, mm); EEPROM.commit(); }
   configTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
@@ -263,5 +299,13 @@ void loop() {
       oled->sendBuffer();
     }
   }
-  while (Serial.available()) { if (Serial.read() == '?') Serial.println(etat()); }
+  // le port série : des commandes, une par ligne (xb les envoie) : « ? » l'état ; « wifi <ssid><TAB><mot de passe> » ; « wifi-oublier »
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '?' && ligne.length() == 0) { Serial.println(etat()); continue; }
+    if (c == '\r') continue;
+    if (c != '\n') { if (ligne.length() < 128) ligne += c; continue; }
+    Serial.println(commande(ligne, true));
+    ligne = "";
+  }
 }

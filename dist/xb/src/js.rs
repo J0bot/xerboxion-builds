@@ -53,6 +53,28 @@ pub fn passer(args: &[String], discret: bool) -> Option<i32> {
     }
 }
 
+/// La version du xb JS installé (lue dans xb.mjs : « const VERSION = '…' »).
+pub fn version() -> Option<String> {
+    let t = std::fs::read_to_string(chemin_mjs()?).ok()?;
+    let i = t.find("const VERSION = '")? + 17;
+    Some(t[i..].split('\'').next()?.to_string())
+}
+
+/// La sortie du xb JS capturée (pour la résumer) : (code, texte sans couleurs).
+pub fn passer_capture(args: &[String]) -> Option<(i32, String)> {
+    let mjs = chemin_mjs()?;
+    let o = Command::new(node()).arg(&mjs).args(args).env("NO_COLOR", "1").output().ok()?;
+    let t = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let mut propre = String::new();
+    let mut dans = false;
+    for ch in t.chars() {
+        if ch == '\u{1b}' { dans = true; continue; }
+        if dans { if ch.is_ascii_alphabetic() { dans = false; } continue; }
+        propre.push(ch);
+    }
+    Some((o.status.code().unwrap_or(1), propre))
+}
+
 /// (07.12, RS-7 : « faut avoir le failover sur le xb JS quand même, au cas où ») : le xb JS manque (xion-2 n'a que le binaire Rust) →
 /// on le télécharge du labo (xb.mjs, à côté du binaire dans <xerboxion>/bin) ; Node manque → on le propose (apt : nodejs ; Windows :
 /// winget OpenJS.NodeJS.LTS). Rend true si le repli est maintenant possible.

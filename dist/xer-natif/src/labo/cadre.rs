@@ -412,6 +412,9 @@ impl AppLabo {
                 x.dedans = false;
             } else if x.ouvert != Ouvert::Rien {
                 x.ouvert = Ouvert::Rien;
+            } else {
+                // (07.12) plus rien à fermer : le menu (pause, plein écran, changer de xer, les sessions)
+                crate::ecran::ouvrir_menu();
             }
             return;
         }
@@ -821,9 +824,11 @@ impl AppLabo {
             // ── le centre : la fiche, coord, le rice ; rien : le X (dessiné par le cadre)
             if let Some(r) = pan("centre") {
                 if let Some(f) = self.fiche.as_mut() {
-                    let largeur = r.width().min(440.0);
+                    // (07.12, RS-7 : « ça prend pas toute la place de la frame ») : un ploxion natif prend tout le centre, sans QR
+                    let natif = super::ploxion_natif(f.id.as_deref());
+                    let largeur = if natif { (r.width() - 24.0).max(200.0) } else { r.width().min(440.0) };
                     let rr = Rect::from_center_size(r.center(), vec2(largeur, r.height())).shrink2(vec2(0.0, 8.0));
-                    let qr = fiche_qr(ctx, f, rr.height() - 230.0, largeur);
+                    let qr = if natif { None } else { fiche_qr(ctx, f, rr.height() - 230.0, largeur) };
                     let mut c = ui.new_child(UiBuilder::new().max_rect(rr).id_salt("cadre-centre-fiche").layout(Layout::top_down(Align::Min)));
                     c.set_clip_rect(r);
                     c.set_width(largeur);
@@ -846,6 +851,12 @@ impl AppLabo {
                     let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt("cadre-rice").layout(Layout::top_down(Align::Min)));
                     c.set_clip_rect(r);
                     self.rice_dans(&mut c, &mut x);
+                } else {
+                    // (07.12, RS-7 : « le vrai logo xeroction au milieu de l'écran ») : il recouvre le X du dessin du cadre
+                    let cote = (r.width().min(r.height()) * 0.36).clamp(80.0, 420.0);
+                    let zone = Rect::from_center_size(r.center(), vec2(cote * 1.12, cote * 1.12));
+                    p.rect_filled(zone, 0.0, BRUN);
+                    crate::logo::dessiner(&p, Rect::from_center_size(r.center(), vec2(cote * 1.05, cote)), Color32::from_rgb(122, 92, 168));
                 }
             }
         });
@@ -879,13 +890,13 @@ impl AppLabo {
         }
         self.grand_ui(ctx);
         // le focus d'egui ne reste que dans les deux champs (un bouton cliqué ne garde pas le clavier : WASD reste au cadre)
-        ctx.memory_mut(|m| {
-            if let Some(f) = m.focused() {
-                if f != Id::new(CHAMP_COORD) && f != Id::new(CHAMP_RECHERCHE) {
-                    m.surrender_focus(f);
-                }
+        // (07.12) tout champ de texte garde le clavier (pourriture-4, le cube, le xerminal, les fournisseurs…) ; un bouton, non.
+        // Le test du champ se fait HORS de memory_mut : il relit l'état d'egui, et le relire dans le verrou fige la fenêtre.
+        if let Some(f) = ctx.memory(|m| m.focused()) {
+            if f != Id::new(CHAMP_COORD) && f != Id::new(CHAMP_RECHERCHE) && !super::est_un_champ(ctx, f) {
+                ctx.memory_mut(|m| m.surrender_focus(f));
             }
-        });
+        }
         self.saisie_avant = champ_actif(ctx);
         if let Some((_, q)) = &self.info {
             if q.elapsed() > INFO_DUREE {

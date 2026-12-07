@@ -16,10 +16,23 @@ pub fn plateforme() -> String {
 }
 
 fn lire(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    // Sécu (n1, 07.12) : un binaire ne vient jamais d'une adresse http distante (MITM → code exécuté).
+    if !crate::conf::url_sure(url) {
+        return Err(format!("{url} : refusé (https obligatoire pour un téléchargement)"));
+    }
     let r = ureq::get(url).timeout(std::time::Duration::from_secs(600)).call().map_err(|e| format!("{url} : {e}"))?;
     let mut v = vec![];
     r.into_reader().take(max).read_to_end(&mut v).map_err(|e| e.to_string())?;
     Ok(v)
+}
+
+fn fichier_sur(f: &str) -> bool {
+    f.starts_with("/downloads/") && !f.contains("..") && !f.contains("//") && !f.contains('@') && !f.contains('\\')
+        && f.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+}
+
+fn nom_simple(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn manifeste() -> Result<(String, Value), String> {
@@ -70,10 +83,23 @@ pub fn installer(quoi: &str) -> i32 {
             continue;
         };
         let fichier = f["fichier"].as_str().unwrap_or("");
+        // Sécu (n1, 07.12) : le manifeste ne choisit ni un autre hôte (« @autre.hote/x ») ni où écrire
+        // (« ../../.bashrc ») : fichier sous /downloads/, binaire = un nom simple.
+        if !fichier_sur(fichier) {
+            println!("  ✗ {nom} : fichier « {fichier} » refusé (il doit être sous /downloads/)");
+            code = 1;
+            continue;
+        }
+        let binaire = x["binaire"].as_str().unwrap_or(&nom).to_string();
+        if !nom_simple(&binaire) {
+            println!("  ✗ {nom} : nom de binaire « {binaire} » refusé");
+            code = 1;
+            continue;
+        }
         let attendu = f["sha256"].as_str().unwrap_or("").to_lowercase();
         let bin = conf::home().join("natif").join("bin");
         let _ = std::fs::create_dir_all(&bin);
-        let cible = bin.join(format!("{}{}", x["binaire"].as_str().unwrap_or(&nom), std::env::consts::EXE_SUFFIX));
+        let cible = bin.join(format!("{}{}", binaire, std::env::consts::EXE_SUFFIX));
         if std::fs::read(&cible).map(|b| format!("{:x}", Sha256::digest(&b)) == attendu).unwrap_or(false) {
             println!("  ✓ {nom} : déjà à jour ({})", cible.display());
             continue;

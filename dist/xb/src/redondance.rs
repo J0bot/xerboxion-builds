@@ -48,7 +48,8 @@ fn vivante(ip: &str, nom: &str) -> bool {
     let a = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).redirects(0).build();
     match a.get(&format!("http://{ip}/")).set("Host", nom).call() {
         Ok(_) => true,
-        Err(ureq::Error::Status(_, _)) => true,
+        // Sécu (n1, 07.12) : un 502/503 (proxy vivant, service mort) ne garde pas une IP dans le DNS.
+        Err(ureq::Error::Status(code, _)) => code < 500,
         Err(_) => false,
     }
 }

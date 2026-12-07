@@ -33,6 +33,8 @@ pub struct Xerminal {
     pub ploxions: Arc<Mutex<Vec<String>>>,
     curseur_hist: usize,
     ctx: Option<egui::Context>,
+    /// (07.12) en natif : le vrai xb (son chemin) ; « xb … » le lance vraiment et montre sa sortie, au lieu du texte d'aide du web
+    pub xb_natif: Option<std::path::PathBuf>,
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -48,6 +50,7 @@ impl Xerminal {
             ploxions: Arc::new(Mutex::new(vec![])),
             curseur_hist: 0,
             ctx: None,
+            xb_natif: None,
         };
         x.dire(&format!("xerminal {VERSION} (Rust) // le shell du xerboxion · aide · xb · neofetch"), Ton::Accent);
         x
@@ -79,6 +82,54 @@ impl Xerminal {
         });
     }
 
+    /// Lance le vrai xb (natif) dans un fil, sa sortie arrive ligne à ligne (sans les couleurs du terminal).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn xb_vrai(&mut self, args: Vec<String>) {
+        let Some(exe) = self.xb_natif.clone() else { return };
+        let lignes = self.lignes.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut c = std::process::Command::new(exe);
+            c.args(&args).env("NO_COLOR", "1").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdin(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW : pas de console qui s'ouvre
+            }
+            let pousser = move |t: String, ton: Ton| {
+                let mut propre = String::new();
+                let mut dans = false;
+                for ch in t.chars() {
+                    if ch == '\u{1b}' { dans = true; continue; }
+                    if dans { if ch.is_ascii_alphabetic() { dans = false; } continue; }
+                    if ch != '\r' { propre.push(ch); }
+                }
+                if let Ok(mut l) = lignes.lock() { l.push(Ligne { texte: propre, ton }); }
+                if let Some(c) = &ctx { c.request_repaint(); }
+            };
+            match c.spawn() {
+                Ok(mut enfant) => {
+                    let err = enfant.stderr.take();
+                    let pousser2 = pousser.clone();
+                    let fil = std::thread::spawn(move || {
+                        if let Some(e) = err { for l in std::io::BufReader::new(e).lines().map_while(Result::ok) { if !l.trim().is_empty() { pousser2(l, Ton::Pale); } } }
+                    });
+                    if let Some(o) = enfant.stdout.take() {
+                        for l in std::io::BufReader::new(o).lines().map_while(Result::ok) { pousser(l, Ton::Normal); }
+                    }
+                    let _ = fil.join();
+                    let code = enfant.wait().map(|s| s.code().unwrap_or(1)).unwrap_or(1);
+                    if code != 0 { pousser(format!("(code {code})"), Ton::Erreur); }
+                }
+                Err(e) => pousser(format!("xb ne se lance pas : {e}"), Ton::Erreur),
+            }
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn xb_vrai(&mut self, _args: Vec<String>) {}
+
     pub fn executer(&mut self, ligne: &str) {
         let ligne = ligne.trim();
         self.dire(&format!("visiteur@xerboxion:/xer$ {ligne}"), Ton::Commande);
@@ -92,6 +143,7 @@ impl Xerminal {
         let args: Vec<String> = mots.map(|s| s.to_string()).collect();
         match cmd.as_str() {
             "aide" | "help" | "?" => self.aide(),
+            "xb" if self.xb_natif.is_some() && !args.is_empty() => self.xb_vrai(args),
             "xb" => self.xb(args.first().map(|s| s.as_str()).unwrap_or("")),
             "santé" | "sante" | "health" => self.get("/healthz", |r, l| {
                 let t = match r {

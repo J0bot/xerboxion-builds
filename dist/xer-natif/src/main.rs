@@ -29,7 +29,12 @@
 
 mod api;
 mod fournisseurs;
+mod ecran;
+mod jeux;
 mod labo;
+mod logo;
+mod tsoin;
+mod medias;
 mod modele;
 
 use std::collections::{HashMap, VecDeque};

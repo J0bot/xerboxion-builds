@@ -50,15 +50,48 @@ fn taille(o: u64) -> String {
 }
 
 /// Un chemin du manifeste → un chemin local sûr (pas de .., pas de chemin absolu, segments non vides).
+/// Sécu (n1, 07.12) : aussi sous Windows : « C: » faisait sortir de la racine (PathBuf::push d'un préfixe
+/// de lecteur), « a:b » ouvrait un flux NTFS, CON/NUL… sont des périphériques. Le serveur ne choisit
+/// jamais où l'on écrit hors de `racine`.
 fn local(racine: &Path, c: &str) -> Option<PathBuf> {
     let mut p = racine.to_path_buf();
     for seg in c.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') || seg.contains('\0') {
+        if !segment_sur(seg) {
             return None;
         }
         p.push(seg);
     }
     Some(p)
+}
+
+fn segment_sur(seg: &str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.len() > 255 {
+        return false;
+    }
+    if seg.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')) {
+        return false;
+    }
+    // Windows retire un point ou une espace finale : « a. » = « a »
+    if seg.ends_with('.') || seg.ends_with(' ') {
+        return false;
+    }
+    let tete = seg.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserve = matches!(tete.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (tete.len() == 4 && (tete.starts_with("COM") || tete.starts_with("LPT")) && tete.as_bytes()[3].is_ascii_digit());
+    if reserve {
+        return false;
+    }
+    let mut comps = Path::new(seg).components();
+    matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None))
+}
+
+fn privatiser(d: &Path) {
+    let _ = std::fs::create_dir_all(d);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+    }
 }
 
 pub fn lancer(o: Opts) -> i32 {
@@ -84,6 +117,9 @@ fn un_passage(o: &Opts) -> i32 {
         },
     };
     let nexus = conf::nom_nexus(&url);
+    // Sécu (n1, 07.12) : les comptes répliqués ne sont lisibles que par toi (0700), pas par les
+    // autres utilisateurs de la machine (un Pi partagé).
+    privatiser(&conf::home().join("boxions"));
     let base = conf::home().join("boxions").join(&nexus);
     let racine = base.join("storage");
     let etat_f = base.join("miroir.json");
@@ -223,6 +259,27 @@ fn un_passage(o: &Opts) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chemins_surs_windows() {
+        let r = Path::new("/x");
+        for mauvais in ["C:/Windows/x.bat", "a.txt:flux", "CON", "nul.txt", "com1", "LPT9.log", "a.", "a ", "a|b", "x/?/y"] {
+            assert_eq!(local(r, mauvais), None, "{mauvais}");
+        }
+        assert!(local(r, "fs/con-fiture/console.txt").is_some());
+        assert!(local(r, "fs/u1/com10.txt").is_some());
+    }
+
+    #[test]
+    fn urls_sures() {
+        assert!(crate::conf::url_sure("https://labo.j0bot.ch"));
+        assert!(crate::conf::url_sure("http://127.0.0.1:8730/x"));
+        assert!(crate::conf::url_sure("http://xerboxion.localhost:8730"));
+        assert!(!crate::conf::url_sure("http://labo.j0bot.ch"));
+        assert!(!crate::conf::url_sure("http://localhost@evil.example/"));
+        assert!(!crate::conf::url_sure("http://localhost.evil.example/"));
+        assert!(!crate::conf::url_sure("ftp://x"));
+    }
 
     #[test]
     fn chemins_surs() {

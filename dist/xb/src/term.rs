@@ -73,6 +73,7 @@ fn teinte(code: &str, s: &str) -> String {
 }
 pub fn vert(s: &str) -> String { teinte("32", s) }
 pub fn rouge(s: &str) -> String { teinte("31", s) }
+pub fn gras(s: &str) -> String { teinte("1", s) }
 pub fn jaune(s: &str) -> String { teinte("33", s) }
 pub fn cyan(s: &str) -> String { teinte("36", s) }
 pub fn pale(s: &str) -> String { teinte("2", s) }
@@ -93,5 +94,53 @@ pub fn rgb(r: u8, g: u8, b: u8, s: &str) -> String {
     } else {
         let q = |x: u8| ((x as f64) / 51.0).round() as u32;
         format!("\x1b[38;5;{}m{s}\x1b[0m", 16 + 36 * q(r) + 6 * q(g) + q(b))
+    }
+}
+
+/// (07.12, RS-7 : « c'est trop statique : une barre de chargement, ou une petite animation de ce qui se passe ») : une attente animée
+/// sur stderr (◐◓◑◒ + le message, mis à jour) ; elle s'efface quand on la lâche.
+pub struct Attente {
+    msg: std::sync::Arc<std::sync::Mutex<String>>,
+    fin: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fil: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Attente {
+    pub fn new(m: &str) -> Attente {
+        use std::io::Write;
+        let msg = std::sync::Arc::new(std::sync::Mutex::new(m.to_string()));
+        let fin = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (m2, f2) = (msg.clone(), fin.clone());
+        let fil = std::thread::spawn(move || {
+            let tours = ["◐", "◓", "◑", "◒"];
+            let mut i = 0;
+            while !f2.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = m2.lock().map(|s| s.clone()).unwrap_or_default();
+                let mut e = std::io::stderr();
+                let _ = write!(e, "\r  {} {}\x1b[K", cyan(tours[i % 4]), pale(&t));
+                let _ = e.flush();
+                i += 1;
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            let mut e = std::io::stderr();
+            let _ = write!(e, "\r\x1b[K");
+            let _ = e.flush();
+        });
+        Attente { msg, fin, fil: Some(fil) }
+    }
+
+    pub fn dire(&self, m: &str) {
+        if let Ok(mut s) = self.msg.lock() {
+            *s = m.to_string();
+        }
+    }
+}
+
+impl Drop for Attente {
+    fn drop(&mut self) {
+        self.fin.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(f) = self.fil.take() {
+            let _ = f.join();
+        }
     }
 }

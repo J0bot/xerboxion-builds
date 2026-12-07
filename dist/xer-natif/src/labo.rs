@@ -1272,33 +1272,64 @@ impl AppLabo {
             e.angle += ecart * (dt * 9.0).min(1.0);
             ctx.request_repaint();
         }
-        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu", "⌂ fournisseurs"];
+        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu", "⌂ fournisseurs", "♫ musique", "▶ films", "⊕ jeux", "⬡ xerbots", "⊟ usb"];
         let mut clic = false;
-        egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -70.0)).show(ctx, |ui| {
+        let ecr = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).movable(true).default_pos(egui::pos2(ecr.max.x - 150.0, ecr.max.y - 200.0)).show(ctx, |ui| {
             let (rect, rep) = ui.allocate_exact_size(egui::vec2(112.0, 128.0), egui::Sense::click());
             let p = ui.painter();
             let centre = rect.center() - egui::vec2(0.0, 8.0);
-            p.circle_filled(centre + egui::vec2(-10.0, 6.0), 46.0, Color32::from_rgba_unmultiplied(80, 220, 160, 10));
-            p.circle_filled(centre + egui::vec2(10.0, -4.0), 44.0, Color32::from_rgba_unmultiplied(170, 110, 255, 12));
-            let (ca, sa) = (e.angle.cos(), e.angle.sin());
-            let (cx, sx) = (0.42f32.cos(), 0.42f32.sin());
-            let proj = |v: [f32; 3], r: f32| {
+            // (07.12, RS-7 : « il doit être plein et en 3D, sans ce halo ») : un cube plein, ses faces éclairées, triées de la plus loin à la
+            // plus proche ; il respire (une petite oscillation) et se penche quand la souris est dessus
+            let survol = rep.hovered();
+            let t = ui.input(|i| i.time) as f32;
+            ctx.request_repaint_after(Duration::from_millis(33));
+            let lacet = e.angle + 0.62 + (t * 0.6).sin() * 0.12;
+            let tangage = if survol { 0.62 } else { 0.48 } + (t * 0.45).cos() * 0.05;
+            let (ca, sa) = (lacet.cos(), lacet.sin());
+            let (cx, sx) = (tangage.cos(), tangage.sin());
+            let tourner = |v: [f32; 3]| -> [f32; 3] {
                 let x = v[0] * ca + v[2] * sa;
                 let z = -v[0] * sa + v[2] * ca;
                 let y = v[1] * cx - z * sx;
-                centre + egui::vec2(x * r, y * r)
+                let z2 = v[1] * sx + z * cx;
+                [x, y, z2]
             };
+            let r = 31.0f32;
+            let ecran = |v: [f32; 3]| centre + egui::vec2(v[0] * r, v[1] * r);
             let sommets: [[f32; 3]; 8] = [[-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.], [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]];
-            let aretes = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
-            let survol = rep.hovered();
-            for (k, r) in [30.0f32, 25.0, 20.0, 15.0].iter().enumerate() {
-                let alpha = (if survol { 210 } else { 150 }) - k as u8 * 30;
-                let trait_ = egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(225, 235, 230, alpha));
-                for (a, b) in aretes {
-                    p.line_segment([proj(sommets[a], *r), proj(sommets[b], *r)], trait_);
+            let tv: Vec<[f32; 3]> = sommets.iter().map(|v| tourner(*v)).collect();
+            // les 6 faces (sommets dans l'ordre du tour) et leur normale
+            let fs: [([usize; 4], [f32; 3]); 6] = [
+                ([0, 1, 2, 3], [0., 0., -1.]),
+                ([4, 5, 6, 7], [0., 0., 1.]),
+                ([0, 1, 5, 4], [0., -1., 0.]),
+                ([3, 2, 6, 7], [0., 1., 0.]),
+                ([0, 3, 7, 4], [-1., 0., 0.]),
+                ([1, 2, 6, 5], [1., 0., 0.]),
+            ];
+            let mut ordre: Vec<(f32, usize)> = fs.iter().enumerate().map(|(i, f)| (f.0.iter().map(|k| tv[*k][2]).sum::<f32>() / 4.0, i)).collect();
+            ordre.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            let lumiere = [-0.45f32, -0.7, -0.55];
+            for (_, i) in ordre {
+                let (idx, n) = fs[i];
+                let nr = tourner(n);
+                if nr[2] > 0.05 {
+                    continue; // tournée vers l'arrière
+                }
+                let l = (nr[0] * lumiere[0] + nr[1] * lumiere[1] + nr[2] * lumiere[2]).max(0.0);
+                let k = 0.28 + 0.72 * l;
+                let fond = Color32::from_rgb((46.0 + 70.0 * k) as u8, (40.0 + 52.0 * k) as u8, (62.0 + 96.0 * k) as u8);
+                let pts: Vec<egui::Pos2> = idx.iter().map(|k| ecran(tv[*k])).collect();
+                p.add(egui::Shape::convex_polygon(pts.clone(), fond, egui::Stroke::new(1.2f32, Color32::from_rgba_unmultiplied(230, 236, 240, if survol { 235 } else { 190 }))));
+                // les contours emboîtés de la face (le trait du trikion)
+                let c0 = pts.iter().fold(egui::Vec2::ZERO, |a, q| a + q.to_vec2()) / 4.0;
+                for f in [0.66f32, 0.36] {
+                    let inner: Vec<egui::Pos2> = pts.iter().map(|q| (c0 + (q.to_vec2() - c0) * f).to_pos2()).collect();
+                    p.add(egui::Shape::closed_line(inner, egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(225, 232, 238, (60.0 + 120.0 * k) as u8))));
                 }
             }
-            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(7) as usize], egui::FontId::proportional(11.0), CLAIR);
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(12) as usize], egui::FontId::proportional(11.0), CLAIR);
             if survol {
                 let d = ui.input(|i| i.raw_scroll_delta.y);
                 if d.abs() > 0.5 && e.molette.elapsed() > Duration::from_millis(180) {
@@ -1320,10 +1351,10 @@ impl AppLabo {
         if !e.ouvert {
             return;
         }
-        let face = e.face.rem_euclid(7);
+        let face = e.face.rem_euclid(12);
         let mut ouvrir: Option<String> = None;
         let mut fermer = false;
-        egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-150.0, -40.0)).show(ctx, |ui| {
+        egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(true).resizable(true).default_size([620.0, 420.0]).default_pos(egui::pos2(ctx.screen_rect().max.x - 820.0, ctx.screen_rect().max.y - 560.0)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, f) in faces.iter().enumerate() {
                     if ui.selectable_label(face == i as i32, *f).clicked() {
@@ -1336,6 +1367,35 @@ impl AppLabo {
             });
             ui.separator();
             match face {
+                7 => crate::medias::musique_ui(ui),
+                8 => crate::medias::films_ui(ui, &self.labo.base().to_string()),
+                9 => crate::jeux::ui(ui),
+                10 => crate::medias::xerbots_ui(ui),
+                11 => {
+                    // ⊟ usb : xb usb (santé, à jour, changements), et ses gestes ; la sortie de xb, telle quelle
+                    ui.horizontal(|ui| {
+                        for (lab, args) in [("↻ l'état", vec!["usb"]), ("⇄ répliquer", vec!["usb", "repliquer"]), ("⇩ mettre à jour la clé", vec!["usb", "maj"])] {
+                            if ui.button(lab).clicked() && !e.en_cours {
+                                e.en_cours = true;
+                                e.sortie = format!("$ xb {}\n", args.join(" "));
+                                let suivi = c.clone();
+                                let ctx2 = ctx.clone();
+                                let a: Vec<String> = args.iter().map(|x| x.to_string()).collect();
+                                thread::spawn(move || {
+                                    let o = xb_cmd().args(&a).env("NO_COLOR", "1").output();
+                                    let t = o.map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_else(|e| e.to_string());
+                                    let propre: String = t.split('\r').last().map(|_| t.replace('\r', "\n")).unwrap_or(t).chars().filter(|c| *c != '\u{1b}').collect::<String>().replace("[K", "");
+                                    if let Ok(mut e) = suivi.lock() { e.sortie.push_str(&propre); e.en_cours = false; }
+                                    ctx2.request_repaint();
+                                });
+                            }
+                        }
+                        if e.en_cours { ui.label(RichText::new("◐ …").weak()); }
+                    });
+                    egui::ScrollArea::vertical().id_salt("usb").max_height(320.0).stick_to_bottom(true).show(ui, |ui| {
+                        ui.label(RichText::new(&e.sortie).monospace().size(11.5).color(CLAIR));
+                    });
+                }
                 6 => {
                     egui::ScrollArea::vertical().id_salt("fournisseurs").max_height(560.0).show(ui, |ui| crate::fournisseurs::ui(ui));
                 }
@@ -1365,7 +1425,7 @@ impl AppLabo {
                     // un texte part dans la console choisie ou dans toutes ; xb xion tmux fait le contrôle (une faute corrigée, sinon rien ne part)
                     if e.tmux.is_empty() || ui.small_button("↻ les sessions").clicked() {
                         e.tmux = vec!["tout".into()];
-                        if let Ok(o) = std::process::Command::new("xb").args(["xion", "tmux"]).env("NO_COLOR", "1").output() {
+                        if let Ok(o) = xb_cmd().args(["xion", "tmux"]).env("NO_COLOR", "1").output() {
                             for l in String::from_utf8_lossy(&o.stdout).lines() {
                                 if let Some(r) = l.trim().strip_prefix("⧉ ") {
                                     if let Some(n) = r.split_whitespace().next() { e.tmux.push(n.to_string()); }
@@ -1384,7 +1444,7 @@ impl AppLabo {
                         let r = ui.add(egui::TextEdit::singleline(&mut e.commande).hint_text("un texte ou une commande").desired_width(320.0));
                         let go = ui.button("▸ envoyer").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                         if go && !e.commande.trim().is_empty() {
-                            let o = std::process::Command::new("xb").args(["xion", "tmux", &e.tmux_cible, e.commande.trim()]).env("NO_COLOR", "1").output();
+                            let o = xb_cmd().args(["tmux", "send", &e.tmux_cible, e.commande.trim()]).env("NO_COLOR", "1").output();
                             e.sortie = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(err) => format!("xb ne se lance pas : {err}") };
                             e.commande.clear();
                         }
@@ -1393,8 +1453,7 @@ impl AppLabo {
                 }
                 3 => {
                     // le xerminal en Rust, embarqué tel quel (la même crate que dans le navigateur)
-                    let base = self.labo.base().to_string();
-                    let x = e.xerminal.get_or_insert_with(|| xerminal::Xerminal::nouveau(&base, if cfg!(windows) { "windows" } else { "linux" }));
+                    let x = e.xerminal.get_or_insert_with(xerminal_natif);
                     ui.set_min_height(260.0);
                     x.ui(ui);
                 }
@@ -1417,7 +1476,7 @@ impl AppLabo {
                             let suivi = c.clone();
                             let ctx2 = ctx.clone();
                             thread::spawn(move || {
-                                let out = std::process::Command::new("xb").args(&args).env("NO_COLOR", "1").output();
+                                let out = xb_cmd().args(&args).env("NO_COLOR", "1").output();
                                 let texte = match out {
                                     Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
                                     Err(err) => format!("xb ne se lance pas : {err}"),
@@ -1521,6 +1580,48 @@ impl AppLabo {
         if !ouvert {
             *eps = Eps::default();
         }
+    }
+
+    /// (07.12, RS-7 : « il faut avoir le xerminal dans le xer de base ») : le xerminal en Rust, ouvert au démarrage, F2 le montre ou le cache.
+    fn xerminal_ui(&mut self, ctx: &egui::Context) {
+        static OUVERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        use std::sync::atomic::Ordering;
+        if ctx.input(|i| i.key_pressed(Key::F2)) {
+            OUVERT.fetch_xor(true, Ordering::Relaxed);
+        }
+        let mut ouvert = OUVERT.load(Ordering::Relaxed);
+        if !ouvert {
+            return;
+        }
+        let c = cube_etat();
+        let Ok(mut e) = c.lock() else { return };
+        let x = e.xerminal.get_or_insert_with(xerminal_natif);
+        egui::Window::new("▸ xerminal").id(egui::Id::new("xerminal-base")).open(&mut ouvert).default_size([560.0, 300.0]).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(24.0, -64.0)).collapsible(true).show(ctx, |ui| {
+            ui.set_min_height(220.0);
+            x.ui(ui);
+        });
+        OUVERT.store(ouvert, Ordering::Relaxed);
+    }
+
+    /// Ouvre le cube sur sa face tmux (les sessions).
+    fn cube_tmux(&mut self) {
+        if let Ok(mut e) = cube_etat().lock() {
+            e.ouvert = true;
+            e.face = 4;
+        }
+    }
+
+    /// π dans le cadre en glyphes (en haut à gauche, discret) : « il faut toujours un écran qui montre à combien de chiffres de π on est ».
+    fn pi_ui(&mut self, ctx: &egui::Context) {
+        egui::Area::new(egui::Id::new("pi-cadre")).order(egui::Order::Foreground).anchor(egui::Align2::LEFT_TOP, egui::vec2(18.0, 8.0)).show(ctx, |ui| {
+            static IPS: std::sync::Mutex<f32> = std::sync::Mutex::new(60.0);
+            let dt = ui.input(|i| i.unstable_dt).max(0.001);
+            let ips = IPS.lock().map(|mut v| { *v = *v * 0.95 + (1.0 / dt) * 0.05; *v }).unwrap_or(0.0);
+            let (mode, n) = crate::tsoin::MACHINE.lock().map(|m| (m.xerboxion, m.n)).unwrap_or((false, 0));
+            let tsoin = if crate::tsoin::en_rejeu() { " · ▶ rejeu".to_string() } else if mode { format!(" · ◉ tsoin {n}") } else { " · chill-tekk".to_string() };
+            ui.label(RichText::new(format!("π {} · {:.0} i/s{tsoin}", pi_profondeur(), ips)).color(CLAIR).size(13.0))
+                .on_hover_text("CubionLink : les chiffres de π de cet appareil (l'année − 2000)");
+        });
     }
 
     fn ouvrir_fiche(&mut self, ctx: &egui::Context, adresse: String, note: Option<String>) {
@@ -2210,6 +2311,8 @@ struct P4Etat {
     texte: String,
     pieces: Vec<PathBuf>,
     info: Option<String>,
+    /// le log déplié (son id)
+    ouvert: Option<String>,
 }
 
 static P4: std::sync::OnceLock<Arc<std::sync::Mutex<P4Etat>>> = std::sync::OnceLock::new();
@@ -2342,21 +2445,111 @@ fn p4_ui(ui: &mut egui::Ui) {
         ui.label(RichText::new(i).small().color(OR));
     }
     ui.separator();
-    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-        for l in e.logs.iter().take(200) {
+    let mut ouvrir: Option<String> = None;
+    let ouvert = e.ouvert.clone();
+    let mut basculer: Option<String> = None;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for l in e.logs.iter().take(400) {
             let s = |k: &str| l.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = s("id");
             let quand = l.get("ts").and_then(|v| v.as_i64()).map(|t| format!("sol {:03}", p4_sol(t))).unwrap_or_else(|| s("quand").chars().take(10).collect());
-            ui.horizontal(|ui| {
+            let r = ui.horizontal(|ui| {
                 ui.label(RichText::new(if l.get("terminal").is_some() { "≋" } else if l.get("a_remonter").is_some() { "◬" } else { "△" }).color(OR));
-                ui.label(RichText::new(s("title")).strong().color(CLAIR));
+                let titre = ui.add(egui::Label::new(RichText::new(s("title")).strong().color(CLAIR)).sense(egui::Sense::click()));
                 ui.label(RichText::new(quand).small().weak());
-            });
-            let t = s("text");
-            if !t.is_empty() {
-                ui.add(egui::Label::new(RichText::new(t).small().color(CLAIR)).wrap());
+                titre
+            }).inner;
+            if r.clicked() {
+                basculer = Some(id.clone());
+            }
+            // déplié : le texte entier et ses vidéos / fichiers
+            if ouvert.as_deref() == Some(id.as_str()) {
+                let t = s("text");
+                let mut medias: Vec<String> = l.get("fichiers").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                if t.ends_with(".webm") || t.ends_with(".mp4") || t.ends_with(".mkv") {
+                    medias.push(t.clone());
+                } else if !t.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&t).color(CLAIR)).wrap());
+                }
+                for m in medias {
+                    let nom = std::path::Path::new(&m).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or(m.clone());
+                    if ui.button(format!("▶ {nom}")).clicked() {
+                        ouvrir = Some(m);
+                    }
+                }
+                ui.add_space(6.0);
             }
         }
     });
+    if let Some(b) = basculer {
+        e.ouvert = if e.ouvert.as_deref() == Some(b.as_str()) { None } else { Some(b) };
+    }
+    if let Some(m) = ouvrir {
+        e.info = Some(match p4_trouver_media(&m) {
+            Some(p) => {
+                crate::medias::ouvrir(&p.display().to_string());
+                format!("▶ {}", p.display())
+            }
+            None => format!("◌ {m} : pas sur cette machine (cherché dans pourriture-4/fichiers, Téléchargements, Vidéos, la réplication)"),
+        });
+    }
+}
+
+/// Une vidéo d'un log : un chemin qui existe, sinon son nom cherché là où le terminal web l'a posée (Téléchargements), dans les fichiers de
+/// pourriture-4, les Vidéos et la réplication.
+fn p4_trouver_media(m: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(m);
+    if p.is_file() {
+        return Some(p);
+    }
+    let nom = p.file_name()?.to_string_lossy().to_string();
+    let h = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default();
+    let mut lieux = vec![p4_dossier().join("fichiers"), h.join("Downloads"), h.join("Téléchargements"), h.join("Videos"), h.join("Vidéos"), h.join("Desktop")];
+    lieux.push(xbench::home().join("boxions"));
+    fn chercher(d: &std::path::Path, nom: &str, prof: u32) -> Option<PathBuf> {
+        if prof > 6 {
+            return None;
+        }
+        for e in std::fs::read_dir(d).ok()?.flatten() {
+            let q = e.path();
+            if q.is_dir() {
+                if let Some(t) = chercher(&q, nom, prof + 1) {
+                    return Some(t);
+                }
+            } else if q.file_name().map(|x| x.to_string_lossy() == nom).unwrap_or(false) {
+                return Some(q);
+            }
+        }
+        None
+    }
+    lieux.iter().find_map(|d| chercher(d, &nom, 0))
+}
+
+/// Le xerminal en natif : le vrai xb derrière « xb … », et un vrai core derrière santé et ls (celui de cette machine s'il tourne,
+/// sinon core-n1) ; le labo n'a pas ces adresses (d'où les 404).
+fn xerminal_natif() -> xerminal::Xerminal {
+    let local = ureq::get("http://127.0.0.1:8730/healthz").timeout(Duration::from_millis(600)).call().is_ok();
+    let base = if local { "http://127.0.0.1:8730" } else { "https://core-n1.j0bot.ch" };
+    let mut x = xerminal::Xerminal::nouveau(base, if cfg!(windows) { "windows" } else { "linux" });
+    x.xb_natif = Some(xb_exe());
+    x
+}
+
+/// Une commande xb, sans console qui s'ouvre sous Windows (xb labo est une fenêtre : chaque xb lancé ouvrait un terminal noir).
+fn xb_cmd() -> std::process::Command {
+    let mut c = std::process::Command::new(xb_exe());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+/// xb : celui posé à côté de xb labo (l'installation MSI), sinon celui du PATH.
+pub fn xb_exe() -> std::path::PathBuf {
+    let nom = if cfg!(windows) { "xb.exe" } else { "xb" };
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(nom))).filter(|p| p.is_file()).unwrap_or_else(|| std::path::PathBuf::from(nom))
 }
 
 /// π du CubionLink : l'année à Zurich (UTC+1 en hiver, le saut est le 1er janvier) − 2000.
@@ -2446,6 +2639,11 @@ fn bench_ui(ui: &mut egui::Ui, cible: &str) {
 }
 
 /// Le corps de la fiche dans `ui` (la fenêtre au milieu, ou le centre du cadre en glyphes).
+/// Les ploxions qui vivent en natif dans xb labo (leur fiche = le ploxion lui-même, sur toute la place, sans description ni QR).
+pub(crate) fn ploxion_natif(id: Option<&str>) -> bool {
+    matches!(id, Some("pourriture-4" | "xion" | "benchmark"))
+}
+
 fn fiche_corps(ui: &mut egui::Ui, f: &Fiche, qr: Option<(egui::TextureId, f32)>) -> FicheIssue {
     let mut issue = FicheIssue::default();
     ui.horizontal(|ui| {
@@ -2468,7 +2666,7 @@ fn fiche_corps(ui: &mut egui::Ui, f: &Fiche, qr: Option<(egui::TextureId, f32)>)
     if let Some(n) = &f.note {
         ui.label(RichText::new(n).color(OR));
     }
-    if !f.desc.is_empty() {
+    if !f.desc.is_empty() && !ploxion_natif(f.id.as_deref()) {
         egui::ScrollArea::vertical().max_height(78.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(&f.desc).color(CLAIR)).wrap());
         });
@@ -2520,7 +2718,12 @@ const CHAMP_RECHERCHE: &str = "labo-recherche";
 /// Un des deux champs de la fenêtre (coord, la recherche des ploxions) a le focus : la saisie, où aucun raccourci ne part. Pas
 /// `wants_keyboard_input()` seul : il est vrai aussi pour un bouton qui a le focus (après Tab), et Échap doit alors fermer la fiche.
 fn champ_actif(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.focused()).is_some_and(|id| id == egui::Id::new(CHAMP_COORD) || id == egui::Id::new(CHAMP_RECHERCHE))
+    ctx.memory(|m| m.focused()).is_some_and(|id| id == egui::Id::new(CHAMP_COORD) || id == egui::Id::new(CHAMP_RECHERCHE) || est_un_champ(ctx, id))
+}
+
+/// Ce widget est-il un champ de texte ? (un TextEdit garde son état sous son id ; un bouton n'en a pas)
+fn est_un_champ(ctx: &egui::Context, id: egui::Id) -> bool {
+    egui::text_edit::TextEditState::load(ctx, id).is_some()
 }
 
 /// Le champ d'envoi de coord : plusieurs lignes, Entrée envoie (lu par l'appelant), Maj+Entrée va à la ligne. Toutes les autres touches, espace
@@ -2685,10 +2888,23 @@ fn pieces_ui(ui: &mut egui::Ui, m: &Message, base: &str, vignettes: &HashMap<i64
 }
 
 impl eframe::App for AppLabo {
+    /// la machine à tsoins : chaque évènement d'entrée, enregistré (mode xerboxion) ou rejoué
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::tsoin::crochet(raw);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::ecran::touches(ctx);
         if let Some(x) = self.cadre.take() {
             let x = self.update_cadre(ctx, x);
             self.cadre = Some(x);
+            // le cube (le xerboxion), π et le menu d'Échap, aussi dans le cadre en glyphes
+            self.cube_ui(ctx);
+            self.pi_ui(ctx);
+            self.xerminal_ui(ctx);
+            if crate::ecran::menu_ui(ctx) {
+                self.cube_tmux();
+            }
             return;
         }
         self.trame += 1;
@@ -2704,12 +2920,18 @@ impl eframe::App for AppLabo {
         self.coord_ui(ctx);
         self.fiche_ui(ctx);
         self.cube_ui(ctx);
+        self.xerminal_ui(ctx);
+        if crate::ecran::menu_ui(ctx) {
+            self.cube_tmux();
+        }
         self.grand_ui(ctx);
         if echap {
             if self.grand.is_some() {
                 self.grand = None;
-            } else {
+            } else if self.fiche.is_some() {
                 self.fiche = None;
+            } else {
+                crate::ecran::ouvrir_menu();
             }
         }
         self.saisie_avant = champ_actif(ctx);
