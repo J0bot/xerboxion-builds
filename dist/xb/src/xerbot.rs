@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const INI: &str = include_str!("../../xion-esp8266/platformio.ini");
 const MAIN: &str = include_str!("../../xion-esp8266/src/main.cpp");
+const PI_H: &str = include_str!("../../xion-esp8266/src/pi_chiffres.h");
 
 /// Les xions qui disent bonjour sur le réseau (UDP 8731), pendant `secs` secondes.
 pub fn ecouter(secs: u64) -> Vec<(String, String)> {
@@ -60,6 +61,11 @@ pub fn lister() -> i32 {
         let j: serde_json::Value = serde_json::from_str(t).unwrap_or_default();
         let nv = j["voisins"].as_array().map(|v| v.len()).unwrap_or(0);
         println!("    {} {:<12} {:<16} {} · {} s · {nv} voisin(s) ESP-NOW · http://{ip}/", term::vert("●"), j["nom"].as_str().unwrap_or("?"), ip, j["puce"].as_str().unwrap_or(""), j["uptime"]);
+        // CubionLink v0 : π ouvre le HELLO ; PI_DEPTH = les chiffres de π vérifiés (un de plus par année)
+        if let Some(d) = j["cubionlink"]["pi_depth"].as_u64() {
+            let pi = "3141592653589793";
+            println!("      CubionLink v{} · π {d} chiffres ({}…) · année {} · uid {}", j["cubionlink"]["version"], &pi[..(d as usize).min(16)], j["cubionlink"]["annee"], j["cubionlink"]["uid"].as_str().unwrap_or(""));
+        }
     }
     println!();
     0
@@ -99,7 +105,7 @@ pub fn flasher(port: Option<String>, nom: Option<String>, wifi: Option<String>, 
         return 1;
     };
     let d = conf::home().join("xion-esp8266");
-    if std::fs::create_dir_all(d.join("src")).is_err() || std::fs::write(d.join("platformio.ini"), INI).is_err() || std::fs::write(d.join("src").join("main.cpp"), MAIN).is_err() {
+    if std::fs::create_dir_all(d.join("src")).is_err() || std::fs::write(d.join("platformio.ini"), INI).is_err() || std::fs::write(d.join("src").join("main.cpp"), MAIN).is_err() || std::fs::write(d.join("src").join("pi_chiffres.h"), PI_H).is_err() {
         println!("  ✗ impossible d'écrire {}", d.display());
         return 1;
     }

@@ -1683,6 +1683,9 @@ impl AppLabo {
                 {
                     jour = true;
                 }
+                // (07.12, RS-7 : « il faut toujours un écran qui montre à combien de chiffres de π on est ») : CubionLink, l'année − 2000
+                ui.label(RichText::new(format!("π {}", pi_profondeur())).strong().color(CLAIR))
+                    .on_hover_text("CubionLink : les chiffres de π de cet appareil (l'année − 2000, +1 le 1er janvier à minuit, heure de Zurich)");
                 ui.separator();
                 pastille(ui, couleur);
                 let r = ui.label(RichText::new(etat).weak());
@@ -2354,6 +2357,18 @@ fn p4_ui(ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+/// π du CubionLink : l'année à Zurich (UTC+1 en hiver, le saut est le 1er janvier) − 2000.
+fn pi_profondeur() -> i64 {
+    let unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let z = (unix + 3600).div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    yoe + era * 400 + if mp >= 10 { 1 } else { 0 } - 2000
 }
 
 struct CubeEtat {

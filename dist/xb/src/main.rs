@@ -23,7 +23,9 @@ mod connexion;
 mod dossier;
 mod glyphes;
 mod historique;
+mod insta;
 mod js;
+mod pi;
 mod maj;
 mod modes;
 mod qr;
@@ -275,7 +277,9 @@ fn main() {
             }
         }
         "audit" => audit::lancer(a.v("vers"), json_out),
+        "insta" if a.pos.get(1).map(|s| s == "sons").unwrap_or(false) => insta::lancer(a.pos.get(2).map(|s| s.as_str()), a.v("duree").and_then(|d| d.parse().ok()).unwrap_or(90), a.v("depuis").and_then(|d| d.parse().ok()).unwrap_or(1)),
         "xion" if a.pos.get(1).map(|s| s == "tmux").unwrap_or(false) => tmux::lancer(&a.pos[2..]),
+        "xion" if a.pos.get(1).map(|s| s == "pi" || s == "π").unwrap_or(false) => pi::lancer(),
         "xion" if a.pos.get(1).map(|s| s == "historique").unwrap_or(false) => historique::lancer(&a.pos[2..]),
         "xion" if a.pos.get(1).map(|s| s == "cle" || s == "clé").unwrap_or(false) => historique::cle(a.pos.get(2).map(|s| s.as_str())),
         "xion" => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
