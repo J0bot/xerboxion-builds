@@ -113,7 +113,7 @@ fn aide() {
             println!("    {:<30} {}", t(c), d);
         }
     }
-    println!("\n  {}\n", term::pale("tout le reste : xb aide tout"));
+    println!("\n  {}\n", term::pale("tout le reste : xb aide tout · le xer terminal d'avant : xb terminal"));
 }
 
 fn main() {
@@ -160,21 +160,18 @@ fn main() {
             aide();
             0
         }
+        "terminal" | "tui" => js::passer(&[], false).unwrap_or(1),
         "" => {
             if term::interactif() && std::env::var_os("XB_TEXTE").is_none() {
                 if connexion::accueil() {
-                    // la suite : le xer terminal, encore au xb JS
-                    match js::passer(&[], false) {
-                        Some(c) => c,
-                        None => {
-                            let k = conf::lire();
-                            for l in modes::entete(&k) {
-                                println!("{l}");
-                            }
-                            println!("{}", term::pale("  la suite : xb mode, xb dossier, xb xos, xb glyphes (le xer terminal : le xb JS)"));
-                            0
-                        }
+                    // (07.12, RS-7 : « quand je fais juste xb, je veux juste avoir xb ») : l'essentiel, pas le xer terminal du JS
+                    // (lui : xb terminal)
+                    let k = conf::lire();
+                    for l in modes::entete(&k) {
+                        println!("{l}");
                     }
+                    aide();
+                    0
                 } else {
                     1
                 }
