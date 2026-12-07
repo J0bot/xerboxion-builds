@@ -66,7 +66,9 @@ fn ssh(hote: &str) -> Command {
     }
     // une adresse .onion : par le Tor de cette machine (SOCKS 127.0.0.1:9050)
     if hote.ends_with(".onion") {
-        c.arg("-o").arg(if cfg!(windows) { "ProxyCommand=ncat --proxy 127.0.0.1:9050 --proxy-type socks5 %h %p".to_string() } else { "ProxyCommand=nc -X 5 -x 127.0.0.1:9050 %h %p".to_string() });
+        // le relais Tor, c'est xb lui-même (xb xion socks %h %p) : ni nc ni ncat à installer, Windows compris
+        let xb = std::env::current_exe().map(|p| p.display().to_string().replace(" (deleted)", "")).unwrap_or_else(|_| "xb".into());
+        c.arg("-o").arg(format!("ProxyCommand=\"{xb}\" xion socks %h %p"));
         c.args(["-o", "ConnectTimeout=30"]);
     }
     c.args([hote, "tmux"]);
@@ -252,7 +254,8 @@ pub fn envoyer(s: &Session, texte: &str) -> String {
     let (t, note) = if est_shell(&s.programme) {
         match verifier(texte) {
             Ok(x) => x,
-            Err(e) => return format!("✗ {} : {e}, rien n'est parti", s.nom),
+            // (07.12, RS-7 : « truc » refusé) : un mot qui n'est pas une commande part quand même, tel quel ; on le dit
+            Err(e) => (texte.trim().to_string(), Some(format!("{e} : envoyé tel quel"))),
         }
     } else {
         (texte.trim().to_string(), None)

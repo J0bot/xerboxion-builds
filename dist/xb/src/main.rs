@@ -283,6 +283,7 @@ fn main() {
         "insta" if a.pos.get(1).map(|s| s == "sons").unwrap_or(false) => insta::lancer(a.pos.get(2).map(|s| s.as_str()), a.v("duree").and_then(|d| d.parse().ok()).unwrap_or(90), a.v("depuis").and_then(|d| d.parse().ok()).unwrap_or(1)),
         "xion" if a.pos.get(1).map(|s| s == "ssh-tmux").unwrap_or(false) => presence::ssh_tmux(),
         "xion" if a.pos.get(1).map(|s| s == "tor").unwrap_or(false) => presence::tor(),
+        "xion" if a.pos.get(1).map(|s| s == "socks").unwrap_or(false) && a.pos.len() >= 4 => presence::socks(&a.pos[2], a.pos[3].parse().unwrap_or(22)),
         "xion" if a.pos.get(1).map(|s| s == "adresse" || s == "addresse" || s == "address").unwrap_or(false) && a.pos.len() >= 3 => {
             // (07.12) l'adresse doit mener à CETTE machine : n1.j0bot.ch menait au labo, et tes appareils joignaient deux fois la même
             let nom = a.pos[2].clone();

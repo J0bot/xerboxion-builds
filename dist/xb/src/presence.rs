@@ -349,3 +349,43 @@ pub fn tor() -> i32 {
     println!("    {}", term::pale("annoncée à ton compte par xb xion veille ; tes appareils la joignent avec Tor (xb xion tor chez eux aussi, ou Tor qui tourne)"));
     0
 }
+
+/// xb xion socks <hôte> <port> : le ProxyCommand de SSH vers un .onion, par le Tor de cette machine (SOCKS5 127.0.0.1:9050, ou 9150 :
+/// le Tor Browser) ; l'entrée standard part dans la connexion, la connexion revient sur la sortie standard.
+pub fn socks(hote: &str, port: u16) -> i32 {
+    use std::io::{Read, Write};
+    let mut s = None;
+    for p in [9050u16, 9150] {
+        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", p)) { s = Some(c); break; }
+    }
+    let Some(mut s) = s else {
+        eprintln!("xion : pas de Tor ici (127.0.0.1:9050 ou 9150) : xb devenir xeroction l'installe, ou le Tor Browser ouvert");
+        return 1;
+    };
+    // SOCKS5 : sans authentification, puis CONNECT par nom (Tor résout le .onion)
+    if s.write_all(&[5, 1, 0]).is_err() { return 1; }
+    let mut r = [0u8; 2];
+    if s.read_exact(&mut r).is_err() || r != [5, 0] { eprintln!("xion : Tor refuse"); return 1; }
+    let h = hote.as_bytes();
+    let mut req = vec![5, 1, 0, 3, h.len() as u8];
+    req.extend_from_slice(h);
+    req.extend_from_slice(&port.to_be_bytes());
+    if s.write_all(&req).is_err() { return 1; }
+    let mut rep = [0u8; 10];
+    if s.read_exact(&mut rep).is_err() || rep[1] != 0 { eprintln!("xion : Tor ne joint pas {hote} (code {})", rep[1]); return 1; }
+    let mut s2 = match s.try_clone() { Ok(x) => x, Err(_) => return 1 };
+    std::thread::spawn(move || {
+        let mut i = std::io::stdin();
+        let _ = std::io::copy(&mut i, &mut s2);
+        let _ = s2.shutdown(std::net::Shutdown::Write);
+    });
+    let mut o = std::io::stdout();
+    let mut b = [0u8; 16384];
+    loop {
+        match s.read(&mut b) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => { if o.write_all(&b[..n]).is_err() { break; } let _ = o.flush(); }
+        }
+    }
+    0
+}
