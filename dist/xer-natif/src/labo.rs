@@ -1272,7 +1272,7 @@ impl AppLabo {
             e.angle += ecart * (dt * 9.0).min(1.0);
             ctx.request_repaint();
         }
-        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal"];
+        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu"];
         let mut clic = false;
         egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -70.0)).show(ctx, |ui| {
             let (rect, rep) = ui.allocate_exact_size(egui::vec2(112.0, 128.0), egui::Sense::click());
@@ -1298,7 +1298,7 @@ impl AppLabo {
                     p.line_segment([proj(sommets[a], *r), proj(sommets[b], *r)], trait_);
                 }
             }
-            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(4) as usize], egui::FontId::proportional(11.0), CLAIR);
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(6) as usize], egui::FontId::proportional(11.0), CLAIR);
             if survol {
                 let d = ui.input(|i| i.raw_scroll_delta.y);
                 if d.abs() > 0.5 && e.molette.elapsed() > Duration::from_millis(180) {
@@ -1314,10 +1314,13 @@ impl AppLabo {
         if clic {
             e.ouvert = !e.ouvert;
         }
+        if e.eps.actif || e.eps.n > 0 {
+            self.epsylaeu_ui(ctx, &mut e.eps, dt);
+        }
         if !e.ouvert {
             return;
         }
-        let face = e.face.rem_euclid(4);
+        let face = e.face.rem_euclid(6);
         let mut ouvrir: Option<String> = None;
         let mut fermer = false;
         egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-150.0, -40.0)).show(ctx, |ui| {
@@ -1333,6 +1336,58 @@ impl AppLabo {
             });
             ui.separator();
             match face {
+                5 => {
+                    // (07.12, RS-7 : « le plugin epsylaeu comme benchmark : il ouvre et charge tous les plugins ; si tu arrives à l'ouvrir, ta
+                    // machine est assez puissante ; là où ça commence à cracher, c'est là qu'on doit s'arrêter » ; le post-it du mur : « la page qui
+                    // fait crasher ton téléphone, ton ordinateur »). Ici en natif : chaque ploxion du labo s'ouvre (sa page chargée, sa tuile animée),
+                    // par vagues de 8 tant que l'image tient ; sous 20 images/s pendant 2 s, on s'arrête : c'est la limite de cette machine.
+                    ui.label(RichText::new(format!("{} ploxions à ouvrir (tous ceux du labo)", self.ploxions.len())).small().weak());
+                    ui.horizontal(|ui| {
+                        if !e.eps.actif && ui.button("▶ tout ouvrir").clicked() {
+                            e.eps = Eps { actif: true, debut: Some(Instant::now()), ..Default::default() };
+                        }
+                        if e.eps.actif && ui.button("■ arrêter").clicked() {
+                            e.eps.actif = false;
+                            e.eps.resultat = Some(format!("arrêté à la main : {} ploxions ouverts", e.eps.n));
+                        }
+                    });
+                    if let Some(r) = &e.eps.resultat { ui.label(RichText::new(r).color(CLAIR)); }
+                    if e.eps.actif || e.eps.n > 0 {
+                        let (ok, octets) = e.eps.charges.lock().map(|v| (v.len(), v.iter().sum::<u64>())).unwrap_or((0, 0));
+                        ui.label(RichText::new(format!("ouverts {} · pages chargées {} ({:.1} Mo) · {:.0} images/s · mémoire {}", e.eps.n, ok, octets as f64 / 1e6, 1.0 / e.eps.dt.max(0.001), memoire().map(|m| format!("{m} Mo")).unwrap_or("?".into()))).monospace().size(11.0));
+                    }
+                }
+                4 => {
+                    // (07.12, RS-7 : « tmux, en vrai, c'est déjà le xion » ; « sans session, ça envoie à toutes ») : les sessions = des koins,
+                    // un texte part dans la console choisie ou dans toutes ; xb xion tmux fait le contrôle (une faute corrigée, sinon rien ne part)
+                    if e.tmux.is_empty() || ui.small_button("↻ les sessions").clicked() {
+                        e.tmux = vec!["tout".into()];
+                        if let Ok(o) = std::process::Command::new("xb").args(["xion", "tmux"]).env("NO_COLOR", "1").output() {
+                            for l in String::from_utf8_lossy(&o.stdout).lines() {
+                                if let Some(r) = l.trim().strip_prefix("⧉ ") {
+                                    if let Some(n) = r.split_whitespace().next() { e.tmux.push(n.to_string()); }
+                                }
+                            }
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for n in e.tmux.clone() {
+                            let lab = if n == "tout" { "✺ toutes".to_string() } else { format!("⧉ {n}") };
+                            if ui.selectable_label(e.tmux_cible == n, lab).clicked() { e.tmux_cible = n; }
+                        }
+                    });
+                    if e.tmux_cible.is_empty() { e.tmux_cible = "tout".into(); }
+                    ui.horizontal(|ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut e.commande).hint_text("un texte ou une commande").desired_width(320.0));
+                        let go = ui.button("▸ envoyer").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                        if go && !e.commande.trim().is_empty() {
+                            let o = std::process::Command::new("xb").args(["xion", "tmux", &e.tmux_cible, e.commande.trim()]).env("NO_COLOR", "1").output();
+                            e.sortie = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(err) => format!("xb ne se lance pas : {err}") };
+                            e.commande.clear();
+                        }
+                    });
+                    if !e.sortie.is_empty() { ui.label(RichText::new(&e.sortie).monospace().size(11.5).color(CLAIR)); }
+                }
                 3 => {
                     // le xerminal en Rust, embarqué tel quel (la même crate que dans le navigateur)
                     let base = self.labo.base().to_string();
@@ -1394,6 +1449,74 @@ impl AppLabo {
         drop(e);
         if let Some(u) = ouvrir {
             self.ouvrir_fiche(ctx, u, None);
+        }
+    }
+
+    /// ε : la grande fenêtre où tous les ploxions s'ouvrent (une tuile animée par ploxion, sa page chargée en fond).
+    fn epsylaeu_ui(&mut self, ctx: &egui::Context, eps: &mut Eps, dt: f32) {
+        if eps.actif {
+            eps.dt = if eps.dt == 0.0 { dt } else { eps.dt * 0.9 + dt * 0.1 };
+            eps.lent = if eps.dt > 1.0 / 20.0 && eps.n > 0 { eps.lent + dt } else { 0.0 };
+            let total = self.ploxions.len();
+            if eps.lent > 2.0 {
+                eps.actif = false;
+                eps.resultat = Some(format!("✗ ça commence à cracher à {} ploxions (sous 20 images/s) : la limite de cette machine, sur {total}", eps.n));
+            } else if eps.n >= total {
+                eps.actif = false;
+                let s = eps.debut.map(|d| d.elapsed().as_secs_f32()).unwrap_or(0.0);
+                eps.resultat = Some(format!("✓ les {total} ploxions ouverts en {s:.0} s, {:.0} images/s : cette machine fait tourner le xerboxion", 1.0 / eps.dt.max(0.001)));
+            } else {
+                let de = eps.n;
+                eps.n = (eps.n + 8).min(total);
+                let base = self.labo.base().to_string();
+                let ids: Vec<String> = self.ploxions[de..eps.n].iter().map(|p| p.id.clone()).collect();
+                // au plus 4 pages en même temps (une file, 4 porteurs) : le benchmark mesure cette machine, il ne doit pas charger le labo
+                if eps.file.is_none() {
+                    let (tx, rx) = mpsc::channel::<String>();
+                    let rx = Arc::new(std::sync::Mutex::new(rx));
+                    for _ in 0..4 {
+                        let (rx, charges) = (rx.clone(), eps.charges.clone());
+                        thread::spawn(move || loop {
+                            let Ok(u) = rx.lock().map(|r| r.recv()) else { return };
+                            let Ok(u) = u else { return };
+                            if let Ok(r) = ureq::get(&u).timeout(Duration::from_secs(20)).call() {
+                                let mut v = vec![];
+                                let _ = r.into_reader().read_to_end(&mut v);
+                                if let Ok(mut c) = charges.lock() { c.push(v.len() as u64); }
+                            }
+                        });
+                    }
+                    eps.file = Some(tx);
+                }
+                if let Some(tx) = &eps.file {
+                    for id in ids { let _ = tx.send(format!("{base}/px/{id}")); }
+                }
+            }
+            ctx.request_repaint();
+        }
+        let t = ctx.input(|i| i.time) as f32;
+        let mut ouvert = true;
+        let n = eps.n.min(self.ploxions.len());
+        egui::Window::new(format!("ε epsylaeu · {n} ouverts")).id(egui::Id::new("epsylaeu")).open(&mut ouvert).default_size([760.0, 520.0]).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..n {
+                        let g = glyphe_de(&mut self.glyphes, ctx, &self.ploxions[i]).unwrap_or_else(|| "◇".into());
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        let a = t * 0.9 + i as f32 * 0.37;
+                        for k in 0..3 {
+                            let rr = 19.0 - k as f32 * 5.0;
+                            let pts: Vec<egui::Pos2> = (0..4).map(|q| { let an = a + q as f32 * std::f32::consts::FRAC_PI_2 + k as f32 * 0.3; r.center() + egui::vec2(an.cos() * rr, an.sin() * rr) }).collect();
+                            p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(210, 225, 220, 120 - k as u8 * 30))));
+                        }
+                        p.text(r.center(), egui::Align2::CENTER_CENTER, g, egui::FontId::proportional(15.0), CLAIR);
+                    }
+                });
+            });
+        });
+        if !ouvert {
+            *eps = Eps::default();
         }
     }
 
@@ -2239,12 +2362,35 @@ struct CubeEtat {
     sortie: String,
     en_cours: bool,
     xerminal: Option<xerminal::Xerminal>,
+    tmux: Vec<String>,
+    tmux_cible: String,
+    eps: Eps,
+}
+
+#[derive(Default)]
+struct Eps {
+    actif: bool,
+    n: usize,
+    debut: Option<Instant>,
+    dt: f32,
+    lent: f32,
+    resultat: Option<String>,
+    charges: Arc<std::sync::Mutex<Vec<u64>>>,
+    /// la file des pages à charger (lâchée = les porteurs s'arrêtent)
+    file: Option<Sender<String>>,
+}
+
+/// La mémoire de ce processus (Mo) : /proc sous Linux ; ailleurs, pas encore.
+fn memoire() -> Option<u64> {
+    let s = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages * 4096 / 1_000_000)
 }
 
 static CUBE: std::sync::OnceLock<Arc<std::sync::Mutex<CubeEtat>>> = std::sync::OnceLock::new();
 
 fn cube_etat() -> Arc<std::sync::Mutex<CubeEtat>> {
-    CUBE.get_or_init(|| Arc::new(std::sync::Mutex::new(CubeEtat { angle: 0.0, face: 0, molette: Instant::now(), ouvert: false, commande: String::new(), sortie: String::new(), en_cours: false, xerminal: None }))).clone()
+    CUBE.get_or_init(|| Arc::new(std::sync::Mutex::new(CubeEtat { angle: 0.0, face: 0, molette: Instant::now(), ouvert: false, commande: String::new(), sortie: String::new(), en_cours: false, xerminal: None, tmux: vec![], tmux_cible: String::new(), eps: Eps::default() }))).clone()
 }
 
 /// La partie « ▶ mesurer » de la fiche du ploxion benchmark.

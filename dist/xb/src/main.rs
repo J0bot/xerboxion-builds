@@ -30,6 +30,7 @@ mod redondance;
 mod repliquer;
 mod sortie;
 mod term;
+mod tmux;
 mod xion;
 mod xos;
 
@@ -272,6 +273,7 @@ fn main() {
             }
         }
         "audit" => audit::lancer(a.v("vers"), json_out),
+        "xion" if a.pos.get(1).map(|s| s == "tmux").unwrap_or(false) => tmux::lancer(&a.pos[2..]),
         "xion" => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
         "repliquer" | "replication" | "réplication" => repliquer::lancer(repliquer::Opts {
             boucle: a.v("boucle").and_then(|n| n.parse().ok()),
