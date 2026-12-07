@@ -153,7 +153,9 @@ fn service() -> Result<String, String> {
     let d = dossier().display().to_string();
     let e = executable().display().to_string();
     // en VBS, "" = un guillemet ; start /BELOWNORMAL /AFFINITY : basse priorité, sur la moitié des cœurs
-    let ligne = format!("cmd /c cd /d \"\"{d}\"\" && start \"\"xb-coureur\"\" /MIN /BELOWNORMAL /AFFINITY {masque:X} \"\"{e}\"\" daemon --config config.yaml");
+    // (07.12) SANS fenêtre (start /B dans un cmd caché) : une console visible se fige dès qu'on y sélectionne du texte (le titre
+    // « Select … ») et le coureur avec elle ; la sortie va dans coureur.log
+    let ligne = format!("cmd /c cd /d \"\"{d}\"\" && start \"\"xb-coureur\"\" /B /BELOWNORMAL /AFFINITY {masque:X} \"\"{e}\"\" daemon --config config.yaml >> coureur.log 2>&1");
     std::fs::write(&vbs, format!("' xb coureur : la moitié de cette machine pour le nexus, à l'ouverture de ta session. Supprimer ce fichier = l'arrêter au prochain démarrage.\r\nCreateObject(\"WScript.Shell\").Run \"{ligne}\", 0, False\r\n")).map_err(|e| e.to_string())?;
     let _ = Command::new("wscript.exe").arg(&vbs).spawn();
     Ok(format!("démarre avec ta session (basse priorité, {moitie} cœurs sur {n}) : {}", vbs.display()))
@@ -172,6 +174,52 @@ fn cargo_present() -> bool {
 /// (07.12, RS-7 : « xb devenir coureur doit installer Rust automatiquement : tout le système va tourner en Rust, il doit de toute façon
 /// être installé partout, donc toutes les dépendances font partie de xb devenir coureur ») : rustup (empreinte vérifiée, profil minimal),
 /// et les outils de compilation de la machine (Linux : build-essential, perl, pkg-config par apt ; Windows : les Build Tools C++ par winget).
+/// Les outils dont un coureur a besoin, vérifiés à chaque fois (compilateur C, perl, pkg-config, git, node).
+fn outils() {
+    // 1. les outils de compilation de la machine
+    if cfg!(windows) {
+        let winget = Command::new("winget").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
+        if winget {
+            for (id, bin) in [("Git.Git", "git"), ("OpenJS.NodeJS.LTS", "node")] {
+                if !Command::new(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+                    println!("  ◌ {bin} (pour le coureur), par winget…");
+                    let _ = Command::new("winget").args(["install", "--id", id, "-e", "--accept-package-agreements", "--accept-source-agreements"]).status();
+                }
+            }
+            println!("  ◌ les Build Tools C++ de Microsoft (link.exe), par winget : Windows peut demander l'autorisation…");
+            let _ = Command::new("winget")
+                .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "-e", "--accept-package-agreements", "--accept-source-agreements", "--override", "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"])
+                .status();
+        } else {
+            println!("  ◌ winget absent : installe les « Build Tools for Visual Studio » (charge de travail C++) à la main");
+        }
+    } else if cfg!(target_os = "linux") {
+        // (07.12, xion-2 : « exec: "git": executable file not found ») : un coureur a aussi besoin de git (récupérer le code) et de
+        // node (les actions comme checkout sont en JavaScript)
+        let manque = ["cc", "perl", "pkg-config", "git", "node"].iter().any(|b| !Command::new("sh").args(["-c", &format!("command -v {b}")]).output().map(|o| o.status.success()).unwrap_or(false));
+        let existe = |b: &str| Command::new("sh").args(["-c", &format!("command -v {b}")]).output().map(|o| o.status.success()).unwrap_or(false);
+        // (07.12) Debian/Ubuntu (apt), Arch (pacman), Fedora (dnf) : les outils de compilation, sudo peut demander ton mot de passe
+        let paquets: Option<Vec<&str>> = if existe("apt-get") {
+            Some(vec!["apt-get", "install", "-y", "build-essential", "perl", "pkg-config", "git", "nodejs"])
+        } else if existe("pacman") {
+            Some(vec!["pacman", "-S", "--needed", "--noconfirm", "base-devel", "perl", "pkgconf", "git", "nodejs"])
+        } else if existe("dnf") {
+            Some(vec!["dnf", "install", "-y", "gcc", "gcc-c++", "make", "perl", "pkgconf-pkg-config", "git", "nodejs"])
+        } else {
+            None
+        };
+        if manque {
+            match paquets {
+                Some(p) => {
+                    println!("  ◌ les outils de compilation ({}) : sudo peut demander ton mot de passe…", p[0]);
+                    let _ = Command::new("sudo").args(&p).status();
+                }
+                None => println!("  ◌ installe un compilateur C, perl et pkg-config avec le gestionnaire de paquets de ta distribution"),
+            }
+        }
+    }
+}
+
 fn installer_rust() -> Result<(), String> {
     let triple = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
@@ -181,24 +229,6 @@ fn installer_rust() -> Result<(), String> {
         ("macos", "x86_64") => "x86_64-apple-darwin",
         _ => return Err("pas de rustup pour cette machine".into()),
     };
-    // 1. les outils de compilation de la machine
-    if cfg!(windows) {
-        let winget = Command::new("winget").arg("--version").output().map(|o| o.status.success()).unwrap_or(false);
-        if winget {
-            println!("  ◌ les Build Tools C++ de Microsoft (link.exe), par winget : Windows peut demander l'autorisation…");
-            let _ = Command::new("winget")
-                .args(["install", "--id", "Microsoft.VisualStudio.2022.BuildTools", "-e", "--accept-package-agreements", "--accept-source-agreements", "--override", "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"])
-                .status();
-        } else {
-            println!("  ◌ winget absent : installe les « Build Tools for Visual Studio » (charge de travail C++) à la main");
-        }
-    } else if cfg!(target_os = "linux") {
-        let manque = ["cc", "perl", "pkg-config"].iter().any(|b| !Command::new("sh").args(["-c", &format!("command -v {b}")]).output().map(|o| o.status.success()).unwrap_or(false));
-        if manque && Command::new("sh").args(["-c", "command -v apt-get"]).output().map(|o| o.status.success()).unwrap_or(false) {
-            println!("  ◌ les outils de compilation (build-essential, perl, pkg-config) : sudo peut demander ton mot de passe…");
-            let _ = Command::new("sudo").args(["apt-get", "install", "-y", "build-essential", "perl", "pkg-config"]).status();
-        }
-    }
     // 2. rustup, empreinte vérifiée
     let exe = if cfg!(windows) { "rustup-init.exe" } else { "rustup-init" };
     let url = format!("https://static.rust-lang.org/rustup/dist/{triple}/{exe}");
@@ -252,6 +282,7 @@ pub fn devenir(o: Opts) -> i32 {
     } else {
         println!("  ✓ déjà enregistré (dossier {})", dossier().display());
     }
+    outils();
     if !cargo_present() {
         match installer_rust() {
             Ok(()) => println!("  ✓ Rust installé (le coureur le trouve dans ~/.cargo/bin)"),

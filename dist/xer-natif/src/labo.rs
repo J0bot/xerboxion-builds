@@ -70,7 +70,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use egui::{pos2, vec2, Align, Align2, Color32, Key, KeyboardShortcut, Layout, Modifiers, Rect, RichText, Sense, Vec2};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::modele::{taille_lisible, texte};
 use crate::{apercu, home_par_defaut, journal_fichier, nom_sur, ouvrir_externe, pastille, polices_avec_glyphes, Glyphes, GRIS, INFO_DUREE, ORANGE, ROUGE, VERSION, VERT};
@@ -1258,6 +1258,145 @@ impl AppLabo {
     }
 
     /// La fiche d'une adresse (un ploxion du labo s'il en est un : son glyphe, son nom, sa description).
+    /// (07.12, RS-7 : « ce cube-là, c'est le xerboxion lui-même ; la souris dessus, la molette change de face ; un clic montre ses koins ;
+    /// on ouvre le ploxion, on envoie une commande, on ouvre le xerminal ; ça devient le GUI ; pourriture-4 installé de base »). Le cube
+    /// au trait du Figma (contours emboîtés, la lueur verte et violette du cube chill), en bas à droite, sur tous les écrans de xb labo.
+    fn cube_ui(&mut self, ctx: &egui::Context) {
+        let c = cube_etat();
+        let Ok(mut e) = c.lock() else { return };
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+        // l'angle va vers la face choisie (des quarts de tour), doucement
+        let cible = e.face as f32 * std::f32::consts::FRAC_PI_2;
+        let ecart = cible - e.angle;
+        if ecart.abs() > 0.001 {
+            e.angle += ecart * (dt * 9.0).min(1.0);
+            ctx.request_repaint();
+        }
+        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal"];
+        let mut clic = false;
+        egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -70.0)).show(ctx, |ui| {
+            let (rect, rep) = ui.allocate_exact_size(egui::vec2(112.0, 128.0), egui::Sense::click());
+            let p = ui.painter();
+            let centre = rect.center() - egui::vec2(0.0, 8.0);
+            p.circle_filled(centre + egui::vec2(-10.0, 6.0), 46.0, Color32::from_rgba_unmultiplied(80, 220, 160, 10));
+            p.circle_filled(centre + egui::vec2(10.0, -4.0), 44.0, Color32::from_rgba_unmultiplied(170, 110, 255, 12));
+            let (ca, sa) = (e.angle.cos(), e.angle.sin());
+            let (cx, sx) = (0.42f32.cos(), 0.42f32.sin());
+            let proj = |v: [f32; 3], r: f32| {
+                let x = v[0] * ca + v[2] * sa;
+                let z = -v[0] * sa + v[2] * ca;
+                let y = v[1] * cx - z * sx;
+                centre + egui::vec2(x * r, y * r)
+            };
+            let sommets: [[f32; 3]; 8] = [[-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.], [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]];
+            let aretes = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)];
+            let survol = rep.hovered();
+            for (k, r) in [30.0f32, 25.0, 20.0, 15.0].iter().enumerate() {
+                let alpha = (if survol { 210 } else { 150 }) - k as u8 * 30;
+                let trait_ = egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(225, 235, 230, alpha));
+                for (a, b) in aretes {
+                    p.line_segment([proj(sommets[a], *r), proj(sommets[b], *r)], trait_);
+                }
+            }
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(4) as usize], egui::FontId::proportional(11.0), CLAIR);
+            if survol {
+                let d = ui.input(|i| i.raw_scroll_delta.y);
+                if d.abs() > 0.5 && e.molette.elapsed() > Duration::from_millis(180) {
+                    e.face += if d < 0.0 { 1 } else { -1 };
+                    e.molette = Instant::now();
+                    ctx.request_repaint();
+                }
+            }
+            if rep.on_hover_text("le xerboxion · molette : changer de face · clic : ses koins").clicked() {
+                clic = true;
+            }
+        });
+        if clic {
+            e.ouvert = !e.ouvert;
+        }
+        if !e.ouvert {
+            return;
+        }
+        let face = e.face.rem_euclid(4);
+        let mut ouvrir: Option<String> = None;
+        let mut fermer = false;
+        egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-150.0, -40.0)).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, f) in faces.iter().enumerate() {
+                    if ui.selectable_label(face == i as i32, *f).clicked() {
+                        e.face = i as i32 + (e.face - face);
+                    }
+                }
+                if ui.small_button("×").clicked() {
+                    fermer = true;
+                }
+            });
+            ui.separator();
+            match face {
+                3 => {
+                    // le xerminal en Rust, embarqué tel quel (la même crate que dans le navigateur)
+                    let base = self.labo.base().to_string();
+                    let x = e.xerminal.get_or_insert_with(|| xerminal::Xerminal::nouveau(&base, if cfg!(windows) { "windows" } else { "linux" }));
+                    ui.set_min_height(260.0);
+                    x.ui(ui);
+                }
+                _ => {
+                    let id = ["pourriture-4", "xion", "benchmark"][face as usize];
+                    ui.horizontal(|ui| {
+                        if ui.button(format!("◇ ouvrir le ploxion {id}")).clicked() {
+                            ouvrir = Some(format!("{}/px/{id}", self.labo.base()));
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("⌘ une commande xb, ici :").small().weak());
+                    ui.horizontal(|ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut e.commande).hint_text("ex. cartes, bench, audit, repliquer").desired_width(300.0));
+                        let go = ui.button("▸").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                        if go && !e.commande.trim().is_empty() && !e.en_cours {
+                            e.en_cours = true;
+                            e.sortie = format!("$ xb {}\n", e.commande.trim());
+                            let args: Vec<String> = e.commande.split_whitespace().map(String::from).collect();
+                            let suivi = c.clone();
+                            let ctx2 = ctx.clone();
+                            thread::spawn(move || {
+                                let out = std::process::Command::new("xb").args(&args).env("NO_COLOR", "1").output();
+                                let texte = match out {
+                                    Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
+                                    Err(err) => format!("xb ne se lance pas : {err}"),
+                                };
+                                // les couleurs du terminal retirées
+                                let mut propre = String::new();
+                                let mut dans = false;
+                                for ch in texte.chars() {
+                                    if ch == '\u{1b}' { dans = true; continue; }
+                                    if dans { if ch.is_ascii_alphabetic() { dans = false; } continue; }
+                                    propre.push(ch);
+                                }
+                                if let Ok(mut e) = suivi.lock() { e.sortie.push_str(&propre); e.en_cours = false; }
+                                ctx2.request_repaint();
+                            });
+                        }
+                    });
+                    if !e.sortie.is_empty() {
+                        egui::ScrollArea::vertical().max_height(200.0).stick_to_bottom(true).show(ui, |ui| {
+                            ui.label(RichText::new(&e.sortie).monospace().size(11.5).color(CLAIR));
+                        });
+                    }
+                    if e.en_cours {
+                        ui.label(RichText::new("⧗ …").weak());
+                    }
+                }
+            }
+        });
+        if fermer {
+            e.ouvert = false;
+        }
+        drop(e);
+        if let Some(u) = ouvrir {
+            self.ouvrir_fiche(ctx, u, None);
+        }
+    }
+
     fn ouvrir_fiche(&mut self, ctx: &egui::Context, adresse: String, note: Option<String>) {
         self.fiche = Some(Fiche::new(adresse, note, self.labo.base(), &self.ploxions, &mut self.glyphes, ctx));
     }
@@ -1924,6 +2063,190 @@ fn xion_ui(ui: &mut egui::Ui) {
     });
 }
 
+/* ── pourriture-4, en natif (07.12.2026 ; RS-7 : « le premier vrai ploxion que je veux dans xb labo, c'est pourriture-4, en full Rust,
+   et faire mes premiers logs dans 1 h max ») : le journal personnel de la station. Palier 1 : le HUD (SOL, LOGS, LOG ENTRY, l'habitat),
+   écrire un log (titre, texte, fichiers glissés dans la fenêtre), le journal entier relu (les anciens logs du labo arrivent par
+   xb repliquer : boxions/<nexus>/storage/boxion/u<n>/p4__logs.json et pourriture-4__journal.json). Les nouveaux logs vivent dans
+   <xerboxion>/pourriture-4/ (logs.jsonl + fichiers/) : rien n'est jamais effacé ni écrasé. Personne d'autre que toi ne les voit.
+   Palier 2 : la vidéo (la caméra en Rust), et les logs remontés au labo (un droit d'écriture du journal). */
+
+const P4_DEBUT: i64 = 1_778_889_600; // 2026-05-16 00:00 UTC : le départ de la mission (SOL 000), comme le ploxion web
+
+#[derive(Default)]
+struct P4Etat {
+    lu: bool,
+    logs: Vec<Value>,
+    entree: i64,
+    titre: String,
+    texte: String,
+    pieces: Vec<PathBuf>,
+    info: Option<String>,
+}
+
+static P4: std::sync::OnceLock<Arc<std::sync::Mutex<P4Etat>>> = std::sync::OnceLock::new();
+
+fn p4_etat() -> Arc<std::sync::Mutex<P4Etat>> {
+    P4.get_or_init(|| Arc::new(std::sync::Mutex::new(P4Etat::default()))).clone()
+}
+
+fn p4_dossier() -> PathBuf {
+    xbench::home().join("pourriture-4")
+}
+
+fn p4_sol(ts: i64) -> i64 {
+    ((ts - P4_DEBUT) / 86_400).max(0)
+}
+
+/// Le journal entier : les logs d'ici (logs.jsonl) + ceux du labo répliqués (le fil p4__logs et le terminal pourriture-4__journal).
+fn p4_charger(e: &mut P4Etat) {
+    let mut logs: Vec<Value> = vec![];
+    if let Ok(t) = std::fs::read_to_string(p4_dossier().join("logs.jsonl")) {
+        logs.extend(t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()));
+    }
+    let mut entree = 0i64;
+    let boxions = xbench::home().join("boxions");
+    for nexus in std::fs::read_dir(&boxions).into_iter().flatten().flatten() {
+        let b = nexus.path().join("storage").join("boxion");
+        for u in std::fs::read_dir(&b).into_iter().flatten().flatten() {
+            let lire = |n: &str| std::fs::read_to_string(u.path().join(n)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v.get("data").cloned().unwrap_or(v));
+            if let Some(Value::Array(l)) = lire("p4__logs.json") {
+                logs.extend(l.into_iter().filter(|x| x.get("del").is_none()));
+            }
+            if let Some(j) = lire("pourriture-4__journal.json") {
+                entree = entree.max(j.get("entry").and_then(|x| x.as_i64()).unwrap_or(0));
+                if let Some(Value::Array(l)) = j.get("logs").cloned() {
+                    for x in l {
+                        let n = x.get("n").and_then(|v| v.as_i64()).unwrap_or(0);
+                        entree = entree.max(n + 1);
+                        logs.push(json!({ "id": format!("terminal-{n}"), "title": format!("log {n} · sol {}", x.get("sol").and_then(|v| v.as_str()).unwrap_or("?")),
+                            "text": x.get("nom").and_then(|v| v.as_str()).unwrap_or(""), "quand": x.get("quand").cloned().unwrap_or(Value::Null), "terminal": true }));
+                    }
+                }
+            }
+        }
+    }
+    // l'union par id (le plus récent garde sa place), puis du plus récent au plus ancien
+    let mut vus = HashSet::new();
+    logs.retain(|x| x.get("id").and_then(|v| v.as_str()).map(|i| vus.insert(i.to_string())).unwrap_or(true));
+    // la clé de tri : ts (secondes) pour le fil et ce qui est écrit ici ; la date ISO « quand » pour les logs du terminal (même ordre)
+    let cle = |x: &Value| x.get("ts").and_then(|v| v.as_i64()).map(|t| format!("{t:012}")).unwrap_or_else(|| {
+        x.get("quand").and_then(|v| v.as_str()).and_then(|q| q.get(..10)).and_then(|d| {
+            let p: Vec<i64> = d.split('-').filter_map(|n| n.parse().ok()).collect();
+            (p.len() == 3).then(|| format!("{:012}", (p[0] - 1970) * 31_557_600 + (p[1] - 1) * 2_629_800 + (p[2] - 1) * 86_400))
+        }).unwrap_or_else(|| "000000000000".into())
+    });
+    logs.sort_by(|a, b| cle(b).cmp(&cle(a)));
+    e.entree = entree.max(logs.iter().filter_map(|x| x.get("n").and_then(|v| v.as_i64())).max().map(|n| n + 1).unwrap_or(0));
+    e.logs = logs;
+    e.lu = true;
+}
+
+fn p4_transmettre(e: &mut P4Etat) -> Result<(), String> {
+    let d = p4_dossier();
+    let fd = d.join("fichiers");
+    std::fs::create_dir_all(&fd).map_err(|x| x.to_string())?;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let n = e.entree.max(1);
+    let id = format!("natif-{ts}-{n}");
+    let mut medias = vec![];
+    for p in &e.pieces {
+        let nom = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_else(|| "piece".into());
+        let cible = fd.join(format!("POURRITURE-4_sol{:03}_log{n}_{nom}", p4_sol(ts)));
+        std::fs::copy(p, &cible).map_err(|x| format!("{nom} : {x}"))?;
+        medias.push(cible.display().to_string());
+    }
+    let log = json!({ "id": id, "n": n, "ts": ts, "sol": format!("{:03}", p4_sol(ts)), "author": "RS-7", "title": e.titre.trim(), "text": e.texte.trim(),
+        "fichiers": medias, "appareil": { "nom": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default(), "type": "natif" }, "a_remonter": true });
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(d.join("logs.jsonl")).map_err(|x| x.to_string())?;
+    writeln!(f, "{log}").map_err(|x| x.to_string())?;
+    e.titre.clear();
+    e.texte.clear();
+    e.pieces.clear();
+    e.info = Some(format!("◬ log {n} transmis (sol {:03}) · {}", p4_sol(ts), d.display()));
+    p4_charger(e);
+    Ok(())
+}
+
+fn p4_ui(ui: &mut egui::Ui) {
+    let x = p4_etat();
+    let Ok(mut e) = x.lock() else { return };
+    if !e.lu {
+        p4_charger(&mut e);
+    }
+    // les fichiers glissés dans la fenêtre rejoignent le log en cours
+    let deposes: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+    e.pieces.extend(deposes);
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        for (k, v) in [("SOL", format!("{:03}", p4_sol(ts))), ("LOGS", e.logs.len().to_string()), ("LOG ENTRY", e.entree.max(1).to_string())] {
+            ui.label(RichText::new(k).small().weak());
+            ui.label(RichText::new(v).monospace().strong().color(OR));
+            ui.add_space(8.0);
+        }
+    });
+    ui.add(egui::TextEdit::singleline(&mut e.titre).hint_text("titre du log").desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::multiline(&mut e.texte).hint_text("ce qui se passe à bord…").desired_rows(3).desired_width(f32::INFINITY));
+    let mut retirer = None;
+    for (i, p) in e.pieces.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("⊞ {}", p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default())).small().color(CLAIR));
+            if ui.small_button("×").clicked() {
+                retirer = Some(i);
+            }
+        });
+    }
+    if let Some(i) = retirer {
+        e.pieces.remove(i);
+    }
+    ui.horizontal(|ui| {
+        let pret = !e.titre.trim().is_empty() || !e.texte.trim().is_empty() || !e.pieces.is_empty();
+        if ui.add_enabled(pret, egui::Button::new("◬ transmettre")).clicked() {
+            if let Err(err) = p4_transmettre(&mut e) {
+                e.info = Some(format!("◌ {err}"));
+            }
+        }
+        ui.label(RichText::new("glisse des fichiers dans la fenêtre pour les joindre").small().weak());
+    });
+    if let Some(i) = &e.info {
+        ui.label(RichText::new(i).small().color(OR));
+    }
+    ui.separator();
+    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+        for l in e.logs.iter().take(200) {
+            let s = |k: &str| l.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let quand = l.get("ts").and_then(|v| v.as_i64()).map(|t| format!("sol {:03}", p4_sol(t))).unwrap_or_else(|| s("quand").chars().take(10).collect());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(if l.get("terminal").is_some() { "≋" } else if l.get("a_remonter").is_some() { "◬" } else { "△" }).color(OR));
+                ui.label(RichText::new(s("title")).strong().color(CLAIR));
+                ui.label(RichText::new(quand).small().weak());
+            });
+            let t = s("text");
+            if !t.is_empty() {
+                ui.add(egui::Label::new(RichText::new(t).small().color(CLAIR)).wrap());
+            }
+        }
+    });
+}
+
+struct CubeEtat {
+    angle: f32,
+    face: i32,
+    molette: Instant,
+    ouvert: bool,
+    commande: String,
+    sortie: String,
+    en_cours: bool,
+    xerminal: Option<xerminal::Xerminal>,
+}
+
+static CUBE: std::sync::OnceLock<Arc<std::sync::Mutex<CubeEtat>>> = std::sync::OnceLock::new();
+
+fn cube_etat() -> Arc<std::sync::Mutex<CubeEtat>> {
+    CUBE.get_or_init(|| Arc::new(std::sync::Mutex::new(CubeEtat { angle: 0.0, face: 0, molette: Instant::now(), ouvert: false, commande: String::new(), sortie: String::new(), en_cours: false, xerminal: None }))).clone()
+}
+
 /// La partie « ▶ mesurer » de la fiche du ploxion benchmark.
 fn bench_ui(ui: &mut egui::Ui, cible: &str) {
     let b = bench_etat();
@@ -1985,6 +2308,9 @@ fn fiche_corps(ui: &mut egui::Ui, f: &Fiche, qr: Option<(egui::TextureId, f32)>)
         egui::ScrollArea::vertical().max_height(78.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(&f.desc).color(CLAIR)).wrap());
         });
+    }
+    if f.id.as_deref() == Some("pourriture-4") {
+        p4_ui(ui);
     }
     if f.id.as_deref() == Some("xion") {
         xion_ui(ui);
@@ -2213,6 +2539,7 @@ impl eframe::App for AppLabo {
         self.ploxions_ui(ctx);
         self.coord_ui(ctx);
         self.fiche_ui(ctx);
+        self.cube_ui(ctx);
         self.grand_ui(ctx);
         if echap {
             if self.grand.is_some() {

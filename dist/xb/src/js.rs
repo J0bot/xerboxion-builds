@@ -83,7 +83,14 @@ pub fn assurer() -> bool {
         let essai = if cfg!(windows) {
             Command::new("winget").args(["install", "--id", "OpenJS.NodeJS.LTS", "-e", "--accept-package-agreements", "--accept-source-agreements"]).status()
         } else {
-            Command::new("sudo").args(["apt-get", "install", "-y", "nodejs"]).status()
+            let existe = |b: &str| Command::new("sh").args(["-c", &format!("command -v {b}")]).output().map(|o| o.status.success()).unwrap_or(false);
+            if existe("pacman") {
+                Command::new("sudo").args(["pacman", "-S", "--needed", "--noconfirm", "nodejs"]).status()
+            } else if existe("dnf") {
+                Command::new("sudo").args(["dnf", "install", "-y", "nodejs"]).status()
+            } else {
+                Command::new("sudo").args(["apt-get", "install", "-y", "nodejs"]).status()
+            }
         };
         if !essai.map(|s| s.success()).unwrap_or(false) {
             return false;

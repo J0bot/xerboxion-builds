@@ -14,7 +14,9 @@
 
 mod audit;
 mod bench;
+mod boxion;
 mod cartes;
+mod composants;
 mod conf;
 mod coureur;
 mod connexion;
@@ -25,13 +27,15 @@ mod maj;
 mod modes;
 mod qr;
 mod redondance;
+mod repliquer;
 mod sortie;
 mod term;
+mod xion;
 mod xos;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const AVEC_VALEUR: [&str; 13] = ["url", "nom", "jeton", "vers", "avec", "max", "max-fichier", "depuis", "cible", "contre", "fois", "machines", "ttl"];
+const AVEC_VALEUR: [&str; 15] = ["boucle", "url", "nom", "jeton", "vers", "avec", "max", "max-fichier", "depuis", "cible", "contre", "fois", "machines", "ttl", "classe"];
 
 #[derive(Default)]
 struct Args {
@@ -94,7 +98,10 @@ fn aide() {
         "  xb xos lire [fichier]      le relire ; xb xos <fichier> : le recréer ici",
         "  xb redondance [nom]        le DNS suit la santé des machines (à blanc ; --appliquer)",
         "  xb cartes                  les cartes branchées (Arduino, ESP, RP2040, STM32…) : la puce et l'outil pour la flasher",
+        "  xb installer [labo|core|jeu|tout|liste]   xb lui-même (sans rien), ou une pièce du xerboxion, vérifiée",
         "  xb devenir coureur --jeton T   ce boxion devient un coureur du nexus (la moitié de la machine, ses builds et ses tests)",
+        "  xb repliquer [--classe compte|fichiers|reference] [--max 50G]   la copie complète de ton compte ici (rien n'est perdu, rien n'est effacé)",
+        "  xb xion [etat|arreter]     le core de cette machine, sans Internet (le xerminal, ta réplication)",
         "  xb audit                   la part de Rust, la sécurité, l'avancement du core (--vers F : le JSON du ploxion rs-1)",
         "  xb benchmark               la vitesse du labo, du serveur et d'ici (--contre <url> : deux cibles côte à côte)",
     ] {
@@ -265,8 +272,20 @@ fn main() {
             }
         }
         "audit" => audit::lancer(a.v("vers"), json_out),
+        "xion" => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
+        "repliquer" | "replication" | "réplication" => repliquer::lancer(repliquer::Opts {
+            boucle: a.v("boucle").and_then(|n| n.parse().ok()),
+            classe: a.v("classe"),
+            max: a.v("max").and_then(|m| xos::octets(&m)),
+            json: json_out,
+        }),
         "maj" | "update" => maj::lancer(&brut),
-        "installer" => maj::installer(),
+        "installer" => match a.pos.get(1).map(|s| s.as_str()) {
+            None => maj::installer(),
+            Some("liste") | Some("list") => composants::liste(),
+            Some(q) => composants::installer(q),
+        },
+        "devenir" if a.pos.get(1).map(|s| s.as_str()) == Some("boxion") && !a.a("js") => boxion::devenir(a.a("coureur")),
         "devenir" if a.pos.get(1).map(|s| s.as_str()) == Some("coureur") => {
             coureur::devenir(coureur::Opts { jeton: a.v("jeton"), nom: a.v("nom"), sans_service: a.a("sans-service") })
         }
