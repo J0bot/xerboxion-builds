@@ -28,6 +28,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // release : pas de console derrière la fenêtre
 
 mod api;
+mod fournisseurs;
 mod labo;
 mod modele;
 

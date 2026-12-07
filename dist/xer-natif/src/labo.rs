@@ -1272,7 +1272,7 @@ impl AppLabo {
             e.angle += ecart * (dt * 9.0).min(1.0);
             ctx.request_repaint();
         }
-        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu"];
+        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu", "⌂ fournisseurs"];
         let mut clic = false;
         egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-28.0, -70.0)).show(ctx, |ui| {
             let (rect, rep) = ui.allocate_exact_size(egui::vec2(112.0, 128.0), egui::Sense::click());
@@ -1298,7 +1298,7 @@ impl AppLabo {
                     p.line_segment([proj(sommets[a], *r), proj(sommets[b], *r)], trait_);
                 }
             }
-            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(6) as usize], egui::FontId::proportional(11.0), CLAIR);
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(7) as usize], egui::FontId::proportional(11.0), CLAIR);
             if survol {
                 let d = ui.input(|i| i.raw_scroll_delta.y);
                 if d.abs() > 0.5 && e.molette.elapsed() > Duration::from_millis(180) {
@@ -1320,7 +1320,7 @@ impl AppLabo {
         if !e.ouvert {
             return;
         }
-        let face = e.face.rem_euclid(6);
+        let face = e.face.rem_euclid(7);
         let mut ouvrir: Option<String> = None;
         let mut fermer = false;
         egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(false).resizable(true).default_width(520.0).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-150.0, -40.0)).show(ctx, |ui| {
@@ -1336,6 +1336,9 @@ impl AppLabo {
             });
             ui.separator();
             match face {
+                6 => {
+                    egui::ScrollArea::vertical().id_salt("fournisseurs").max_height(560.0).show(ui, |ui| crate::fournisseurs::ui(ui));
+                }
                 5 => {
                     // (07.12, RS-7 : « le plugin epsylaeu comme benchmark : il ouvre et charge tous les plugins ; si tu arrives à l'ouvrir, ta
                     // machine est assez puissante ; là où ça commence à cracher, c'est là qu'on doit s'arrêter » ; le post-it du mur : « la page qui

@@ -22,6 +22,7 @@ mod coureur;
 mod connexion;
 mod dossier;
 mod glyphes;
+mod historique;
 mod js;
 mod maj;
 mod modes;
@@ -31,6 +32,7 @@ mod repliquer;
 mod sortie;
 mod term;
 mod tmux;
+mod xerbot;
 mod xion;
 mod xos;
 
@@ -274,6 +276,8 @@ fn main() {
         }
         "audit" => audit::lancer(a.v("vers"), json_out),
         "xion" if a.pos.get(1).map(|s| s == "tmux").unwrap_or(false) => tmux::lancer(&a.pos[2..]),
+        "xion" if a.pos.get(1).map(|s| s == "historique").unwrap_or(false) => historique::lancer(&a.pos[2..]),
+        "xion" if a.pos.get(1).map(|s| s == "cle" || s == "clé").unwrap_or(false) => historique::cle(a.pos.get(2).map(|s| s.as_str())),
         "xion" => xion::lancer(a.pos.get(1).map(|s| s.as_str()).unwrap_or("demarrer")),
         "repliquer" | "replication" | "réplication" => repliquer::lancer(repliquer::Opts {
             boucle: a.v("boucle").and_then(|n| n.parse().ok()),
@@ -306,6 +310,15 @@ fn main() {
         }
         // (07.12, RS-7 : « xb c'est encore nul pour reconnaître les cartes ») : avant de flasher le croquis du xerbot (fait pour la MKR WiFi
         // 1010), on regarde ce qui est vraiment branché ; une autre carte (une ESP derrière un FTDI…) = on s'arrête et on le dit
+        "xerbot" if a.pos.len() == 1 || a.pos.get(1).map(|s| s == "liste" || s == "chercher").unwrap_or(false) => xerbot::lister(),
+        // (07.12) une ESP branchée (et pas de MKR) : le xion de l'ESP8266
+        "xerbot" if a.pos.get(1).map(|s| s == "flasher").unwrap_or(false)
+            && (a.v("carte").map(|c| c.contains("esp")).unwrap_or(false)
+                || (a.v("carte").is_none() && !cartes::lister()["ports"].as_array().map(|v| v.iter().any(|p| p["carte"].as_str().unwrap_or("").contains("MKR"))).unwrap_or(false)
+                    && cartes::lister()["ports"].as_array().map(|v| v.iter().any(|p| matches!(p["famille"].as_str().unwrap_or(""), "CH340" | "CH9102" | "CP210x" | "FTDI" | "Espressif"))).unwrap_or(false))) =>
+        {
+            xerbot::flasher(a.v("port"), a.v("nom"), a.v("wifi"), a.v("mdp"), a.v("ap-mdp"))
+        }
         "xerbot" | "flasher" if (cmd == "xerbot" && a.pos.get(1).map(|s| s.as_str()) == Some("flasher")) || (cmd == "flasher" && a.pos.get(1).map(|s| s.as_str()) == Some("arduino") && a.pos.get(2).map(|s| s.as_str()).unwrap_or("").starts_with("xer")) => {
             let l = cartes::lister();
             let ports = l["ports"].as_array().cloned().unwrap_or_default();

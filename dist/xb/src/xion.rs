@@ -70,6 +70,7 @@ pub fn lancer(quoi: &str) -> i32 {
                 Command::new("kill").arg(&pid).status().map(|s| s.success()).unwrap_or(false)
             };
             let _ = std::fs::remove_file(pid_f());
+            crate::historique::ajouter("xion arrêté", &pid);
             println!("  {} xion arrêté (pid {pid})", if ok { term::vert("✓") } else { term::jaune("◇") });
             0
         }
@@ -122,6 +123,7 @@ fn demarrer() -> i32 {
         std::thread::sleep(Duration::from_millis(500));
         if let Some(t) = repond() {
             println!("  {} le xion répond : {t}", term::vert("●"));
+            crate::historique::ajouter("xion démarré", &bin.display().to_string());
             adresses();
             return 0;
         }

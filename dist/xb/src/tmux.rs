@@ -115,6 +115,9 @@ pub fn envoyer(s: &Session, texte: &str) -> String {
     };
     let ok = tmux().args(["send-keys", "-t", &s.nom, "-l", &t]).status().map(|x| x.success()).unwrap_or(false)
         && tmux().args(["send-keys", "-t", &s.nom, "Enter"]).status().map(|x| x.success()).unwrap_or(false);
+    if ok {
+        crate::historique::ajouter(&format!("tmux {}", s.nom), &t);
+    }
     let n = note.map(|n| format!(" (corrigé : {n})")).unwrap_or_default();
     if ok { format!("✓ {} ({}){n}", s.nom, s.programme) } else { format!("✗ {} : tmux a refusé", s.nom) }
 }
