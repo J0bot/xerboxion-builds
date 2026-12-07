@@ -1,0 +1,15 @@
+# xbench (07.12.2026) : le cœur de la mesure de « xb benchmark », partagé par xb (le terminal) et xbxr (xb xer, le xer natif).
+# Les deux mesurent exactement de la même manière et écrivent le même historique (<xerboxion>/etat/benchmark.jsonl).
+# Sans Bevy, sans tokio : ureq bloquant, serde_json. Crate isolé (hors du workspace du cœur, comme dist/xb et dist/xbxr).
+[workspace]
+
+[package]
+name = "xbench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "xbench : la vitesse du labo, du serveur et de la machine d'ici, comparée au passage d'avant"
+
+[dependencies]
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }

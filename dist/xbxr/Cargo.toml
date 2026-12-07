@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "xbxr"
+version = "0.1.0"
+edition = "2021"
+description = "xbxr : le jeu du xerboxion (Steam), tout en Rust. On commence en survie, on pose des bions, un cubion de 3 x 3 x 3 devient un bion de l'échelle au-dessus. Clavier ou manette."
+license = "MIT"
+authors = ["chill-tekk"]
+
+# le jeu (Bevy) est derrière la feature « jeu », active par défaut : `cargo build --release` construit le jeu comme avant.
+# Le monde (src/univers.rs, src/morceau.rs) et l'aperçu (src/bin/apercu.rs) se construisent sans Bevy :
+#   cargo test --lib --no-default-features
+#   cargo run --release --no-default-features --bin apercu
+[features]
+default = ["jeu"]
+jeu = ["dep:bevy", "dep:bevy_egui", "dep:ureq", "dep:xbench"]
+
+[lib]
+name = "xbxr"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xbxr"
+path = "src/main.rs"
+required-features = ["jeu"]
+
+[[bin]]
+name = "apercu"
+path = "src/bin/apercu.rs"
+
+[dependencies]
+bevy = { version = "0.20", optional = true }
+bevy_egui = { version = "0.43", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"], optional = true }
+# le ploxion ⧗ benchmark (07.12) : le même cœur de mesure que « xb benchmark » (dist/xbench, sans Bevy)
+xbench = { path = "../xbench", optional = true }
+# le bruit du monde (une seule crate, sans dépendance lourde) ; f64 : la précision loin de l'origine
+fastnoise-lite = { version = "1.1", features = ["f64"] }
+# l'aperçu des univers en PNG (déjà dans l'arbre de Bevy : rien de plus à compiler pour le jeu)
+png = "0.18"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+lto = "thin"
+strip = true

@@ -1,0 +1,14 @@
+# glyphes : le codec des glyphes de RS-7 (docs/glyphes du labo), porté du JavaScript (window.jOSGlyphCodec,
+# resources/views/partials/_glyph_codec.blade.php) en Rust pur, SANS dépendance, au bit près (tests/codec_js.rs).
+# Un arbre { g, d, n, c, l, i } est la source ; la notation texte et les contours (le SVG) en sont deux vues.
+# Utilisé par chemin : dist/xer-natif (le cadre xer-2 en glyphes) ; plus tard le jeu (xbxr) et le core.
+# Crate isolé (hors du workspace du cœur, comme dist/xer-natif).
+[workspace]
+
+[package]
+name = "glyphes"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]

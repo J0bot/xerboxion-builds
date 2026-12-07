@@ -1,0 +1,18 @@
+# Son premier téléphone du trikion (RS-7, la page « desktop » de son Figma, en haut à gauche : 393 × 844), écrit avec ses glyphes.
+# Les deux koins du haut, l'écran vide (le contenu s'y pose), et en bas cinq rangées de blocs, comme sur sa maquette.
+#
+# Une rangée met ses glyphes côte à côte : @nom pose une planche du trikion (ce que le codec ne dessine pas, prise telle quelle dans son
+# Figma ; /h en miroir), le reste est la notation du codec (o4 un wormion dans son carré, p7 une portion). Le lecteur répond aux touches :
+# S descend dans les rangées, Entrée y entre, A et D passent d'une touche à l'autre (◁ ◁◁ ‖ ▷▷ ▷), Entrée appuie.
+# Pour l'essayer : copie ce fichier dans ~/xerboxion/etat/xer.glyphes, ou xb xer2 telephone-1, ou xb labo --glyphes --cadre telephone-1.
+X:telephone[
+  k~3 k~3
+  p1:centre
+  p1:bas[
+    p1:rangee[@deux-koins o4 @sablier p7 @deux-koins/h]
+    p1:rangee[@deux-koins @bandeau-trion p7]
+    p1:rangee[@deux-koins o4 @sablier-wormion @commande @deux-koins/h]
+    p1:rangee[@lecteur]
+    p1:rangee[@deux-koins o4 @papillon p7 @deux-koins/h]
+  ]
+]

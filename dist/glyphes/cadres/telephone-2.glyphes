@@ -1,0 +1,20 @@
+# Son second téléphone du trikion (RS-7, la page « desktop » de son Figma, à droite du premier : 393 × 844), écrit avec ses glyphes.
+# Onze rangées de blocs du haut en bas, sans écran : tout son vocabulaire de koins, de wormions, de portions, de losanges et de sabliers.
+# Le lecteur répond aux touches (S, Entrée, A et D, Entrée), comme dans telephone-1.
+# Les glyphes du codec : o4 (un wormion), p7 et p3 (des portions), k4[p3 p3 p3 p3] (quatre portions), x~2 (un losange) ;
+# le reste, ce que le codec ne dessine pas, est une planche du trikion (@nom, /h en miroir) ; p1:pile[…] empile deux glyphes.
+X:telephone[
+  p1:bas[
+    p1:rangee[@deux-koins @sablier-trapezes @deux-koins/h]
+    p1:rangee[@deux-koins o4 @trion p7 @deux-koins/h]
+    p1:rangee[@deux-koins o4 @x-de-koins p7 @deux-koins/h]
+    p1:rangee[@deux-koins o4 @deux-koins-long k4[p3 p3 p3 p3] @deux-koins/h]
+    p1:rangee[@deux-koins-large @losange-trions @deux-koins-large/h]
+    p1:rangee[@deux-koins-tres-long p1:pile[p3 x~2] @deux-koins-tres-long/h]
+    p1:rangee[@deux-koins @bandeau-trion p7]
+    p1:rangee[@deux-koins o4 @sablier-wormion @commande @deux-koins/h]
+    p1:rangee[@lecteur]
+    p1:rangee[@deux-koins o4 @papillon p7 @deux-koins/h]
+    p1:rangee[@bandeau-ecran]
+  ]
+]

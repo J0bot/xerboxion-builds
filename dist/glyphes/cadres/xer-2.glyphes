@@ -1,0 +1,21 @@
+# Le xer du labo : son dessin xer-2 (RS-7, 05.12.2026), écrit avec ses glyphes. C'est le rice.
+#
+# Pour le changer : copie ce fichier dans ~/xerboxion/etat/xer.glyphes et écris d'autres glyphes.
+# Le xer se redessine tout seul quand le fichier change (xb labo --glyphes).
+#
+# Une ligne qui commence par # est une note. Le reste est UNE notation de glyphes (docs/glyphes/README.md, section 5) :
+#   k koin (un triangle), kN kion de N koins (k8 l'octogone, k3 des trapèzes, k2 le sablier), oN wormion (N cercles),
+#   pN portion (N rectangles), x losange (le ploxion), X le xer ; ~N les anneaux ; :nom le rôle ; [ ] ( ) { } ce qu'il contient.
+#
+# Les rôles : haut, bas (les bandeaux), gauche, droite (les colonnes : leurs panneaux s'empilent), centre (le X quand rien
+# n'est ouvert), et les koins de la racine (les quatre coins : haut gauche, haut droite, bas gauche, bas droite).
+# Les panneaux que le xer remplit : koins, wormion, journal, ploxions, sablier, curseur, ploxion, fiche.
+# Plus la fenêtre est grande, plus il y a d'anneaux ; le panneau qui a le focus en a un de plus.
+X:xer[
+  k8:haut~3
+  k~4 k~4 k~4 k~4
+  p1:gauche[p1:koins o3:wormion p1:journal]
+  X:centre[k~3 k~3 k~3 k~3]
+  p1:droite[p1:ploxions k2:sablier[o2] p1:curseur{o1} x~4:ploxion p1:fiche]
+  k8:bas~5
+]

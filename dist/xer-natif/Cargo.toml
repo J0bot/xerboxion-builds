@@ -1,0 +1,38 @@
+# XERBOXION — LE XER NATIF (niveau 3 du plan docs/plans/xer-natif-v0.md : « xer natif sans moteur web »).
+# RS-7 : « mais pourquoi pas utiliser directement un GUI avec Rust natif ? » — voilà : egui/eframe (widgets immédiats,
+# OpenGL via glow), ZÉRO moteur web. L'app lit l'INSTANTANÉ XUI publié par le xer web dans le store du xion
+# (GET /store/xui/snapshot), le dossier du xerion (/fichiers/*), le bus (/events, POST /emit) — tout passe par le xion.
+#
+# Crate ISOLÉ (hors du workspace du cœur, comme dist/launcher : ne pull pas wasmtime ; winit/glutin ne polluent pas le cœur).
+# Cross-compilation depuis Linux : cargo build --target x86_64-pc-windows-gnu (linker mingw dans .cargo/config.toml).
+# glow (OpenGL) et pas wgpu : léger, pas de DX12/Vulkan à linker en windows-gnu.
+[workspace]
+
+[package]
+name = "xer-natif"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "xer-natif"
+path = "src/main.rs"
+
+[dependencies]
+xbench = { path = "../xbench" }   # (07.12) le ploxion benchmark en natif dans xb labo : le même cœur que xb bench
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+egui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }   # le xion en loopback (HTTP) ; le labo en HTTPS (rustls, mode labo)
+qrcodegen = "1.8"   # la fiche du mode labo : le QR d'une adresse, à scanner avec le téléphone (Nayuki, le même encodeur que xb en JS ; Rust pur, sans dépendance)
+# les images de coord dans la fenêtre du mode labo : le même `image` qu'eframe compile déjà (png), plus jpeg, gif et webp, en Rust pur.
+# Pas de heic : aucun décodeur en Rust pur (libheif est en C) ; une pièce heic s'ouvre dans la visionneuse du système.
+# le codec des glyphes de RS-7, porté au bit près du JavaScript du labo, et le cadre xer-2 en glyphes (le rice) : ../glyphes, sans dépendance
+glyphes = { path = "../glyphes" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

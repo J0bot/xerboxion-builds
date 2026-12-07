@@ -1,0 +1,27 @@
+# glyphes-wasm : le codec des glyphes et cadre::disposer compilés en wasm (wasm32-unknown-unknown) pour le terminal (xb xer2, Node pur).
+# Sans wasm-bindgen : des fonctions extern "C" (lib.rs) et la mémoire lue par node. Régénérer le bloc embarqué dans xb.mjs :
+# ./embarquer.sh (voir ../README.md). Crate isolé, comme ../ (hors du workspace du cœur).
+[workspace]
+
+[package]
+name = "glyphes-wasm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib : le wasm (embarquer.sh le compile en cdylib seul, pour la lto entière) ; rlib : examples/plan.rs, le même code en natif
+crate-type = ["cdylib", "rlib"]
+path = "lib.rs"
+
+[dependencies]
+glyphes = { path = ".." }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

@@ -1,0 +1,35 @@
+# xb en Rust (06.12.2026, RS-7 : « xb est censé être écrit en Rust à partir de maintenant »).
+# Le CLI du xerboxion, qui reprend xb.mjs du labo (public/downloads/xb/xb.mjs) commande par commande. Ce qui est porté ici :
+# le premier lancement (le QR ou un nom : le mode bion), xb init, xb qr, xb glyphes, xb mode (les niveaux), xb dossier, xb xos.
+# Tout le reste est passé au xb JS installé (node + <xerboxion>/bin/xb.mjs) : le xb Rust ne remplace pas encore le JS chez les gens.
+# Même état que le JS : <xerboxion>/etat/xb.json (les champs inconnus sont gardés tels quels).
+# Crate isolé (hors du workspace du cœur, comme dist/xer-natif et dist/xbxr). Léger : pas de tokio, ureq bloquant.
+[workspace]
+
+[package]
+name = "xb"
+version = "1.86.0"
+edition = "2021"
+license = "MIT"
+description = "xb : le CLI du xerboxion, en Rust"
+
+[[bin]]
+name = "xb"
+path = "src/main.rs"
+
+[dependencies]
+sha2 = "0.10"   # xb devenir coureur : vérifier l'empreinte du coureur Gitea téléchargé
+xbench = { path = "../xbench" }   # le cœur de xb benchmark, partagé avec xbxr (xb xer)
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls"] }   # le labo en HTTPS (rustls)
+qrcodegen = "1.8"   # le QR (Nayuki, MIT : le même encodeur que xb en JS, et que dist/xer-natif)
+getrandom = "0.2"   # le secret du flux d'appareil (l'aléa du système)
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# xb cartes : les ports série de Windows et macOS (Linux : /sys, sans libudev)
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+serialport = { version = "4.10", default-features = false }

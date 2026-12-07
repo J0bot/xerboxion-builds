@@ -1,0 +1,10 @@
+# Un autre rice (celui des captures) : les bandeaux en trapèzes comme xer-3 et xer-7, le wormion en haut à gauche,
+# le ploxion en haut à droite, des cercles aux coins et au centre. Copie-le dans ~/xerboxion/etat/xer.glyphes pour l'essayer.
+X:xer[
+  k3:haut~5
+  o3 o3 o3 o3
+  p2:gauche[o4:wormion p1:koins p1:journal]
+  o5:centre[k~2 k~2 k~2 k~2]
+  p1:droite[x~5:ploxion p1:curseur{o2} p1:ploxions p1:fiche]
+  k3:bas~6
+]

@@ -1,0 +1,57 @@
+# Les builds publics du xerboxion : à chaque instantané poussé ici, GitHub compile les outils que tout le monde télécharge
+# (xb, xb labo, le jeu) pour Windows, Linux (x86_64, ARM) et macOS (ARM, Intel). Le core et le reste du code ne sont pas ici.
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest,   plat: windows-x86_64, exe: .exe, jeu: true }
+          - { os: ubuntu-22.04,     plat: linux-x86_64,   exe: "",   jeu: true }
+          - { os: ubuntu-22.04-arm, plat: linux-aarch64,  exe: "",   jeu: false }
+          - { os: macos-14,         plat: macos-aarch64,  exe: "",   jeu: false }
+          - { os: macos-13,         plat: macos-x86_64,   exe: "",   jeu: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux, les bibliothèques de la fenêtre et du son
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.plat }}
+          workspaces: |
+            dist/xb -> target
+            dist/xer-natif -> target
+            dist/xbxr -> target
+      - name: xb
+        run: cargo build --release --manifest-path dist/xb/Cargo.toml
+      - name: xb labo (xer-natif)
+        continue-on-error: true
+        run: cargo build --release --manifest-path dist/xer-natif/Cargo.toml
+      - name: le jeu (xbxr)
+        if: matrix.jeu
+        continue-on-error: true
+        run: cargo build --release --manifest-path dist/xbxr/Cargo.toml
+      - name: assembler
+        shell: bash
+        run: |
+          K=xerboxion-${{ matrix.plat }}; mkdir -p $K
+          cp dist/xb/target/release/xb${{ matrix.exe }} $K/ || exit 1
+          cp dist/xer-natif/target/release/xer-natif${{ matrix.exe }} $K/ || echo "::warning::manque : xer-natif"
+          cp dist/xbxr/target/release/xbxr${{ matrix.exe }} $K/ 2>/dev/null || true
+          if [ "$RUNNER_OS" = "macOS" ]; then for b in $K/*; do codesign --force -s - "$b"; done; fi
+          ( cd $K && for f in *; do (command -v sha256sum >/dev/null && sha256sum "$f" || shasum -a 256 "$f") >> SHA256SUMS; done )
+          echo "$(date -u +%FT%TZ) $(git rev-parse --short HEAD) ${{ matrix.plat }}" > $K/BUILD.txt
+          ls -la $K
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xerboxion-${{ matrix.plat }}
+          path: xerboxion-${{ matrix.plat }}/
+          retention-days: 30
