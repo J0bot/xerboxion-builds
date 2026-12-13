@@ -489,6 +489,29 @@ pub fn lire(f: &Path, extraire: bool, json_out: bool) -> i32 {
     };
     let lu = lire_texte(&t);
     let genre = lu.meta.get("genre").and_then(|v| v.as_str()).unwrap_or("");
+    if genre == "bion" {
+        // (07.12) un bion en .xos : son fichier Rust ; --extraire le pose dans dist/ploxions-natifs/src/bions du dépôt, sans jamais écraser
+        let id = lu.meta.get("bion").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        println!("{} {}", term::cyan(&format!("{} le bion « {id} »", term::sym("◇", "<>"))), term::pale(lu.meta.get("role").and_then(|v| v.as_str()).unwrap_or("")));
+        for (r, o, h, d) in &lu.fichiers {
+            let ok = statut_fichier(d, h);
+            println!("  {} {r} {}", if ok.is_some() { term::vert("✓") } else { term::rouge("✗") }, term::pale(&taille(*o)));
+            if let (true, Some(b), true) = (extraire, ok, chemin_sur(r)) {
+                let Some(dep) = crate::dev::depot() else { sortie::stop("je ne trouve pas le dépôt xerboxion-rt pour y poser le bion") };
+                let mut dest = dep.join("dist").join("ploxions-natifs").join("src").join("bions").join(r);
+                if dest.exists() && std::fs::read(&dest).ok().as_deref() != Some(b.as_slice()) {
+                    dest = dest.with_extension("rs.du-xos");
+                }
+                if std::fs::write(&dest, &b).is_ok() {
+                    println!("  {} posé : {}", term::vert("✓"), dest.display());
+                }
+            }
+        }
+        if !extraire {
+            println!("{}", term::pale("  (rien n'est changé : xb xos ouvrir <ce fichier> --extraire le pose dans tes bions)"));
+        }
+        return 0;
+    }
     if genre != "dossier" {
         // un .xos d'un autre genre (tsoin, natif, l'installation) : le xb JS le lit
         let mut a = vec!["xos".to_string(), "lire".into(), f.display().to_string()];

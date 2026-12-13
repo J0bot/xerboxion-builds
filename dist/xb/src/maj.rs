@@ -92,6 +92,10 @@ pub fn lancer(brut: &[String]) -> i32 {
         if let Err(e) = std::fs::rename(&neuf, &moi) {
             crate::sortie::stop(&format!("poser le nouveau xb : {e}"));
         }
+        // (11.12, le nexus injoignable : sa veille, l'ancien binaire en mémoire, écrivait « …/xb (deleted) » dans les clés SSH) : la veille
+        // (un service --user) repart tout de suite sur le nouveau xb ; try-restart ne fait rien si elle ne tourne pas
+        #[cfg(target_os = "linux")]
+        { let _ = std::process::Command::new("systemctl").args(["--user", "try-restart", "xb-xion-veille.service"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
         println!("  {}  xb       {}   {}", crate::term::cyan("◈"), crate::term::vert("mis à jour"), crate::term::pale(&format!("sha256 {} vérifiée · de {source}", &vu[..16])));
     }
     // la partie JS, tant qu'elle existe (les commandes pas encore portées) : on la met à jour sans bruit et on la résume en une ligne
@@ -112,6 +116,8 @@ pub fn lancer(brut: &[String]) -> i32 {
             None => {}
         }
     }
+    // (10.12) rosa aussi, s'il est sur cet appareil (le xerbot : son écran, ses capteurs)
+    if let Some(l) = crate::rosa::maj_si_present() { println!("  {l}"); }
     println!();
     0
 }

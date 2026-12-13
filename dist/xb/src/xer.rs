@@ -17,13 +17,44 @@ fn jetons(k: &serde_json::Map<String, Value>) -> (String, Option<String>, Option
     (url, lire, envoi)
 }
 
+/// (12.12, pas 1) La mise à jour de xb labo, en fond, une fois la fenêtre ouverte : « xb installer labo » détaché, sans fenêtre ni sortie
+/// (le binaire neuf est posé à côté puis mis à sa place : celui qui tourne n'est pas touché ; pris au prochain lancement).
+fn maj_en_fond() {
+    let Ok(moi) = std::env::current_exe() else { return };
+    let mut c = Command::new(moi);
+    c.args(["installer", "labo"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::gardien_hote::detacher(&mut c);
+    let _ = c.spawn();
+}
+
 pub fn lancer(classique: bool, cadre: Option<String>, taille: Option<String>, plein: Option<String>) -> i32 {
+    // (09.12, RS-7 : « xb xer, s'il n'y a pas moyen de l'ouvrir, ça se met soit dans le terminal, soit sur l'écran connecté en I2C ») :
+    // pas d'écran graphique (un Pi en SSH, le xerbot1) → le xer en mode texte de rosa : le terminal, et l'écran I2C s'il y en a un
+    let sans_ecran = cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
+    if sans_ecran {
+        println!("  ◇ pas d'écran graphique ici : le xer en mode texte (le terminal, et l'écran I2C s'il y en a un)");
+        return crate::rosa::lancer(&["xer".to_string()]);
+    }
     let bin = conf::home().join("natif").join("bin").join(format!("xer-natif{}", std::env::consts::EXE_SUFFIX));
-    // à jour depuis le catalogue (rien ne se télécharge si l'empreinte est déjà la bonne) ; hors ligne : celui qui est là
-    let _ = std::panic::catch_unwind(|| composants::installer("labo"));
+    // (12.12, docs/RESEAU-QUI-SE-REPARE.md, pas 1 ; RS-7 « quand je suis pas connecté à mon partage de connexion, tout tombe ») : avant,
+    // la mise à jour passait d'abord, dans un catch_unwind qui ne rattrapait pas l'exit de sortie::stop : hors ligne, xb s'arrêtait avant
+    // d'ouvrir la fenêtre. Maintenant : xb labo est là, il s'ouvre d'abord, et sa mise à jour se vérifie ensuite, en fond (le binaire neuf
+    // posé à sa place, pris au prochain lancement). Il n'est pas là : on l'installe, avec des délais bornés, sans jamais fermer xb.
+    let present = bin.is_file();
+    if !present {
+        match composants::installer_res("labo") {
+            Ok(l) => l.iter().for_each(|x| println!("{x}")),
+            Err(e) => println!("  ◌ xb labo ne s'installe pas maintenant : {e}"),
+        }
+    }
     if !bin.is_file() {
-        println!("  ✗ xb labo n'est pas installé et le catalogue n'est pas joignable : xb installer labo, avec Internet");
-        return 1;
+        println!("  ◇ xb labo n'est pas là pour cette machine : le xer en mode texte");
+        return crate::rosa::lancer(&["xer".to_string()]);
+    }
+    // (12.12, pas 2) xb labo ne lance plus lui-même le pousseur de tsoins, le tsoin de l'ordion et le lien de l'ordion (trois spawn() dont
+    // personne ne gardait l'enfant : un mort restait mort) : il s'assure que le gardien tourne, et le gardien les tient (xb gardien).
+    if !crate::gardien::assurer() {
+        println!("  {}", term::pale("◌ le gardien ne se lance pas (xb gardien lancer, pour voir pourquoi)"));
     }
     let k = conf::lire();
     let (url, lire, envoi) = jetons(&k);
@@ -66,6 +97,9 @@ pub fn lancer(classique: bool, cadre: Option<String>, taille: Option<String>, pl
         Ok(_) => {
             println!("  {} xb labo est ouvert{} ({})", term::vert("◈"), if classique { "" } else { ", dans ton cadre en glyphes" }, url.trim_start_matches("https://"));
             println!("    {}", term::pale("Échap : le menu (sessions, xers, plein écran) · F11 : plein écran · Maj+F11 : tous les écrans"));
+            if present {
+                maj_en_fond();
+            }
             0
         }
         Err(e) => {

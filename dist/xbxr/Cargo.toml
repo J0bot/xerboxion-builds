@@ -34,6 +34,7 @@ bevy = { version = "0.20", optional = true }
 bevy_egui = { version = "0.43", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+socket2 = { version = "0.5", features = ["all"] }   # (11.12) le gyroscope du bion en UDP 8733, partagé avec xb labo et xb cube
 ureq = { version = "2", features = ["json"], optional = true }
 # le ploxion ⧗ benchmark (07.12) : le même cœur de mesure que « xb benchmark » (dist/xbench, sans Bevy)
 xbench = { path = "../xbench", optional = true }
@@ -49,3 +50,17 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 strip = true
+
+[[bin]]
+name = "sc_essai"
+path = "src/bin/sc_essai.rs"
+
+# (12.12, RS-7 « il faut trouver un moyen de faire des builds en 10 secondes ») : le profil des coureurs à chaque push. Sans LTO et en
+# incrémental : seul ce qui a changé se recompile (la compilation est gardée sur le coureur). « release » (LTO, le plus petit) reste pour
+# les versions qu'on fige.
+[profile.rapide]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+

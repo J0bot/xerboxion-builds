@@ -22,6 +22,8 @@ const FORGE: &str = "https://git.j0bot.ch";
 
 pub struct Opts {
     pub jeton: Option<String>,
+    /// (12.12) le compte de la forge, pour s'enregistrer par mot de passe
+    pub compte: Option<String>,
     pub nom: Option<String>,
     pub sans_service: bool,
 }
@@ -250,6 +252,46 @@ fn installer_rust() -> Result<(), String> {
     if ok { Ok(()) } else { Err("rustup-init a échoué".into()) }
 }
 
+/// les routes de la forge (Gitea 1.25) qui donnent un jeton d'enregistrement : pour toute la forge (un compte admin), sinon pour tes dépôts
+pub const ROUTES_JETON: [&str; 2] = ["/api/v1/admin/runners/registration-token", "/api/v1/user/actions/runners/registration-token"];
+
+/// l'en-tête d'un compte et de son mot de passe (HTTP Basic)
+pub fn basique(compte: &str, mdp: &str) -> String {
+    use base64::Engine;
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{compte}:{mdp}")))
+}
+
+fn jeton_par_mot_de_passe(compte: Option<String>) -> Result<String, String> {
+    let compte = match compte {
+        Some(c) => c,
+        None => {
+            print!("  ton compte de la forge (git.j0bot.ch) : ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut l = String::new();
+            std::io::stdin().read_line(&mut l).map_err(|e| e.to_string())?;
+            l.trim().to_string()
+        }
+    };
+    if compte.is_empty() { return Err("un compte de la forge, ou --jeton".into()); }
+    let mdp = rpassword::prompt_password(format!("  le mot de passe de « {compte} » (jamais gardé) : ")).map_err(|e| e.to_string())?;
+    let auth = basique(&compte, &mdp);
+    for route in ROUTES_JETON {
+        match ureq::get(&format!("{FORGE}{route}")).set("Authorization", &auth).set("Accept", "application/json").call() {
+            Ok(r) => {
+                let v: serde_json::Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                if let Some(t) = v["token"].as_str().filter(|t| !t.is_empty()) {
+                    println!("  ✓ la forge donne un jeton d'enregistrement ({})", if route.contains("/admin/") { "toute la forge" } else { "tes dépôts" });
+                    return Ok(t.to_string());
+                }
+            }
+            Err(ureq::Error::Status(401, _)) => return Err("la forge refuse ce compte ou ce mot de passe (avec la double authentification : --jeton)".into()),
+            Err(ureq::Error::Status(_, _)) => continue,
+            Err(e) => return Err(format!("la forge ne répond pas : {e}")),
+        }
+    }
+    Err("ce compte ne peut pas créer de coureur (un compte admin de la forge, ou --jeton)".into())
+}
+
 pub fn devenir(o: Opts) -> i32 {
     let Some((_, etiquette)) = plateforme() else { crate::sortie::stop("pas de coureur Gitea pour cette machine") };
     if let Err(e) = installer_binaire() {
@@ -261,8 +303,11 @@ pub fn devenir(o: Opts) -> i32 {
     };
     let deja = dossier().join(".runner").is_file();
     if !deja {
-        let Some(jeton) = o.jeton.clone().or_else(|| std::env::var("XB_COUREUR_JETON").ok()) else {
-            crate::sortie::stop("--jeton : le jeton d'enregistrement de la forge (git.j0bot.ch → le dépôt ou l'administration → Actions → Coureurs → Créer un nouveau coureur)")
+        // (12.12, RS-7 « ce runner-là, ce sera le xion : il faut qu'il fonctionne par mot de passe, parce que c'est un runner du nexus ») :
+        // sans --jeton, ton compte de la forge et son mot de passe (tapé sans écho, jamais gardé) donnent un jeton d'enregistrement frais
+        let jeton = match o.jeton.clone().or_else(|| std::env::var("XB_COUREUR_JETON").ok()) {
+            Some(j) => j,
+            None => match jeton_par_mot_de_passe(o.compte.clone()) { Ok(j) => j, Err(e) => crate::sortie::stop(&e) },
         };
         let nom = o.nom.clone().unwrap_or_else(nom_machine);
         let st = Command::new(executable())
@@ -332,5 +377,14 @@ mod tests {
         let (f, e) = plateforme().expect("plateforme");
         assert!(f.starts_with("gitea-runner-6.2.0-"));
         assert!(e.contains('-'));
+    }
+}
+
+#[cfg(test)]
+mod tests_mot_de_passe {
+    #[test]
+    fn l_en_tete_basic() {
+        assert_eq!(super::basique("admin", "secret"), "Basic YWRtaW46c2VjcmV0");
+        assert!(super::ROUTES_JETON[0].contains("/admin/"));
     }
 }

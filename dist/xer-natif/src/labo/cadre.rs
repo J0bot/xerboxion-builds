@@ -56,7 +56,9 @@ pub enum Geste {
 }
 
 /// Les koins de la colonne de gauche : (glyphe, nom).
-const KOINS: [(&str, &str); 4] = [("✉", "coord"), ("◇", "ploxions"), ("⚑", "jour"), ("◬", "rice")];
+/// (11.12, RS-7 « ajoute des ploxions ici ») : après les 4 premiers, des ploxions natifs (ouverts dans la fenêtre du xerboxion)
+// (11.12, RS-7 « tout mettre sur un seul xer » : la machine à tsoins, le cœur) : ⧗ la machine à tsoins, 10e koin
+const KOINS: [(&str, &str); 10] = [("✉", "coord"), ("◇", "ploxions"), ("⚑", "jour"), ("◬", "rice"), ("⟰", "arbre"), ("⬡", "cubion"), ("✋", "mains"), ("◉", "voix"), ("⬡", "xerbots"), ("⧗", "machine-a-tsoins")];
 /// Les touches du bandeau du bas : (touche, ce qu'elle fait).
 const TOUCHES: [(&str, &str); 8] =
     [("W", "▲"), ("A", "◀"), ("S", "▼"), ("D", "▶"), ("↵", "ouvre"), ("esc", "revient"), ("/", "cherche"), ("1-4", "koins")];
@@ -377,6 +379,7 @@ impl AppLabo {
                 x.focus = Zone::Centre;
                 x.dedans = true;
             }
+            k if k >= 4 => { super::ouvrir_natif(ctx, KOINS[k].1); }
             _ => {
                 self.fiche = None;
                 x.ouvert = Ouvert::Rice;
@@ -536,6 +539,12 @@ impl AppLabo {
     /// Le mode labo dans le cadre en glyphes (une image).
     pub(super) fn update_cadre(&mut self, ctx: &egui::Context, mut x: Xer2) -> Xer2 {
         self.trame += 1;
+        // XB_KOIN=1..4 : ouvrir ce koin au démarrage (le débogage d'un onglet, sous Xvfb)
+        if self.trame == 3 {
+            if let Some(k) = std::env::var("XB_KOIN").ok().and_then(|v| v.parse::<usize>().ok()) {
+                self.koin_ouvrir(ctx, &mut x, k.saturating_sub(1));
+            }
+        }
         x.recevoir();
         let gestes = if champ_actif(ctx) || self.saisie_avant { Vec::new() } else { lire_gestes(ctx) };
         self.recevoir(ctx);
@@ -663,7 +672,7 @@ impl AppLabo {
                     if rr.max.y > r.max.y + 1.0 {
                         break;
                     }
-                    let nom = if *nom == "jour" { format!("jour {n}") } else { nom.to_string() };
+                    let nom = if *nom == "jour" { format!("jour {n}") } else if *nom == "machine-a-tsoins" { "machine à tsoins".to_string() } else { nom.to_string() };
                     let ouvert = match k {
                         0 => self.fiche.is_none() && x.ouvert == Ouvert::Coord,
                         2 => self.fiche.as_ref().is_some_and(|f| f.note.is_some()),
@@ -727,6 +736,18 @@ impl AppLabo {
                     c.label(RichText::new(format!("◇ {e}")).small().color(ORANGE));
                 }
                 c.label(RichText::new(format!("natif {VERSION}")).small().color(pale(0.35)));
+                // (11.12, RS-7 « ici le changelog, avec les dernières nouvelles commandes ; on scroll et on clique pour la lancer ; selon
+                // la commande, ça ouvre son ploxion ») : le catalogue du labo (/px/commandes-xb.json), les plus récentes d'abord
+                c.add_space(4.0);
+                c.label(RichText::new("⌥ les dernières commandes").small().color(pale(0.7)));
+                let cmds = commandes_xb(self.labo.base());
+                egui::ScrollArea::vertical().id_salt("cadre-commandes").auto_shrink([false, false]).show(&mut c, |ui| {
+                    for (cmd, desc) in cmds.iter().rev() {
+                        let r = ui.add(egui::Label::new(RichText::new(cmd).monospace().small().color(OR)).sense(Sense::click())).on_hover_text(desc);
+                        if r.clicked() { lancer_commande(ui.ctx(), cmd); }
+                        ui.label(RichText::new(desc).small().color(pale(0.45)));
+                    }
+                });
             }
 
             // ── les ploxions (en haut à droite) : la recherche et la liste
@@ -788,7 +809,32 @@ impl AppLabo {
                 p.text(r.center(), Align2::CENTER_CENTER, g, egui::FontId::proportional((r.height() * 0.7).clamp(11.0, 22.0)), pale(0.95));
             }
             // ── la fiche du choix (en bas à droite) : son nom, son id, sa description ; un clic l'ouvre au centre
-            if let (Some(r), Some(pl)) = (pan("fiche"), &choisi) {
+            // (11.12, RS-7 « faut l'intégrer dans le xer ») : les caméras de xb mains vivent dans ce panneau ; un choix y garde le haut
+            let mut fiche_r = pan("fiche");
+            if let Some(r) = fiche_r {
+                let bas = if choisi.is_some() { Rect::from_min_max(pos2(r.min.x, r.min.y + r.height() * 0.42), r.max) } else { r };
+                if ploxions_natifs::mains::cameras_dans(ui, bas) && choisi.is_some() { fiche_r = Some(Rect::from_min_max(r.min, pos2(r.max.x, bas.min.y - 4.0))); }
+            }
+            // (11.12, RS-7 « le ploxion musique est cool, mais quand ça tourne je veux pouvoir voir ici, avec des animations ») : sans
+            // caméras, le son en cours vit dans la fiche : le lapin de Douady qui respire au son, le titre, le temps ; un clic : pause
+            if let (Some(r), Some((titre, pos, duree, pause))) = (fiche_r, crate::medias::en_cours()) {
+                if !ploxions_natifs::mains::dans_le_cadre() {
+                    let bas = if choisi.is_some() { Rect::from_min_max(pos2(r.min.x, r.min.y + r.height() * 0.42), r.max) } else { r };
+                    let e = if pause { 0.0 } else { ploxions_natifs::fractale::energie() };
+                    let t = ui.input(|i| i.time) as f32;
+                    let img = Rect::from_min_max(bas.min, pos2(bas.max.x, bas.max.y - 30.0));
+                    let vue = ploxions_natifs::fractale::lapin_anime(t, e);
+                    ploxions_natifs::fractale::dessiner(ui, img, "cadre", &vue, 0.75, false);
+                    p.text(pos2(bas.center().x, bas.max.y - 22.0), Align2::CENTER_CENTER, format!("{}{}", if pause { "▮▮ " } else { "♫ " }, titre.chars().take(38).collect::<String>()), egui::FontId::proportional(11.0), pale(0.85));
+                    let (y, x0, x1) = (bas.max.y - 8.0, bas.min.x + 10.0, bas.max.x - 10.0);
+                    p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, pale(0.25)));
+                    if duree > 0.0 { p.line_segment([pos2(x0, y), pos2(x0 + (x1 - x0) * (pos / duree).clamp(0.0, 1.0), y)], Stroke::new(1.5, pale(0.8))); }
+                    if ui.interact(bas, Id::new("cadre-fiche-son"), Sense::click()).clicked() { crate::medias::pause_play(); }
+                    if !pause { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); }
+                    if choisi.is_some() { fiche_r = Some(Rect::from_min_max(r.min, pos2(r.max.x, bas.min.y - 4.0))); } else { fiche_r = None; }
+                }
+            }
+            if let (Some(r), Some(pl)) = (fiche_r, &choisi) {
                 let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt("cadre-fiche").layout(Layout::top_down(Align::Min)));
                 c.set_clip_rect(r);
                 c.add(egui::Label::new(RichText::new(&pl.nom).strong()).truncate());
@@ -850,13 +896,18 @@ impl AppLabo {
                 } else if x.ouvert == Ouvert::Rice {
                     let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt("cadre-rice").layout(Layout::top_down(Align::Min)));
                     c.set_clip_rect(r);
-                    self.rice_dans(&mut c, &mut x);
+                    if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.rice_dans(&mut c, &mut x))) {
+                        let m = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        c.label(RichText::new(format!("✗ le rice a planté : {m} (journal/xer-natif.log)")).color(ORANGE));
+                    }
                 } else {
                     // (07.12, RS-7 : « le vrai logo xeroction au milieu de l'écran ») : il recouvre le X du dessin du cadre
                     let cote = (r.width().min(r.height()) * 0.36).clamp(80.0, 420.0);
                     let zone = Rect::from_center_size(r.center(), vec2(cote * 1.12, cote * 1.12));
                     p.rect_filled(zone, 0.0, BRUN);
-                    crate::logo::dessiner(&p, Rect::from_center_size(r.center(), vec2(cote * 1.05, cote)), Color32::from_rgb(122, 92, 168));
+                    // (12.12, le portail) : le X vit sur son propre calque, « loin derrière » l'écran (crate::portail le décale selon la tête)
+                    let profond = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::new(crate::portail::CALQUE_PROFOND))).with_clip_rect(r);
+                    crate::logo::dessiner(&profond, Rect::from_center_size(r.center(), vec2(cote * 1.05, cote)), Color32::from_rgb(122, 92, 168));
                 }
             }
         });
@@ -949,9 +1000,29 @@ impl AppLabo {
             }
         });
         ui.add_space(6.0);
-        egui::ScrollArea::vertical().auto_shrink(false).id_salt("cadre-rice-texte").show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(&x.cadre.notation).monospace().color(pale(0.9))).wrap());
-        });
+        // (07.12, RS-7 : « il faut juste avoir là le rice ») : le rice s'écrit ici même, avec la palette de tes glyphes ; ✓ poser
+        // l'enregistre et le cadre se relit tout seul
+        match ploxions_natifs::trouver("rice") {
+            Some(p) => {
+                // pas encore de xer.glyphes : l'éditeur part du xer qu'on voit (sa notation), pas d'une page vide
+                if !x.du_fichier {
+                    let (kt, kl) = (egui::Id::new(("ploxion", "rice", "texte")), egui::Id::new(("ploxion", "rice", "lu")));
+                    if !ui.data_mut(|d| d.get_temp::<bool>(kl).unwrap_or(false)) {
+                        let n = x.cadre.notation.clone();
+                        ui.data_mut(|d| {
+                            d.insert_temp(kt, n);
+                            d.insert_temp(kl, true);
+                        });
+                    }
+                }
+                (p.ui)(ui)
+            }
+            None => {
+                egui::ScrollArea::vertical().auto_shrink(false).id_salt("cadre-rice-texte").show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&x.cadre.notation).monospace().color(pale(0.9))).wrap());
+                });
+            }
+        }
         if poser {
             self.poser_rice(x);
         }
@@ -1039,4 +1110,33 @@ mod tests {
         x.relire(None);
         assert_eq!(x.cadre, avant);
     }
+}
+
+
+/// (11.12) le catalogue des commandes de xb (le labo : /px/commandes-xb.json), lu une fois en fond : (commande, ce qu'elle fait)
+fn commandes_xb(base: &str) -> Vec<(String, String)> {
+    static C: std::sync::OnceLock<std::sync::Mutex<Option<Vec<(String, String)>>>> = std::sync::OnceLock::new();
+    let m = C.get_or_init(|| {
+        let url = format!("{}/px/commandes-xb.json", base.trim_end_matches('/'));
+        std::thread::spawn(move || {
+            let v: Vec<(String, String)> = ureq::get(&url).timeout(std::time::Duration::from_secs(10)).call().ok().and_then(|r| r.into_string().ok())
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .map(|j| j["commandes"].as_array().cloned().unwrap_or_default().iter().map(|c| (c["cmd"].as_str().unwrap_or("").to_string(), c["desc"].as_str().unwrap_or("").to_string())).collect())
+                .unwrap_or_default();
+            if let Some(m) = C.get() { if let Ok(mut g) = m.lock() { *g = Some(v); } }
+        });
+        std::sync::Mutex::new(None)
+    });
+    m.lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+}
+
+/// une commande cliquée : son ploxion s'il en a un (voix, mains, cube, rosa, xerbot…), sinon elle part dans une console ; avec des
+/// <à remplir>, elle est copiée pour être complétée
+fn lancer_commande(ctx: &egui::Context, cmd: &str) {
+    let mots: Vec<&str> = cmd.split_whitespace().collect();
+    let ploxion = match mots.get(1).copied().unwrap_or("") { "voix" => Some("voix"), "mains" => Some("mains"), "cube" => Some("cubion"), "rosa" | "xerbot" => Some("xerbots"), "arbre" => Some("arbre"), _ => None };
+    if let Some(p) = ploxion { super::ouvrir_natif(ctx, p); return; }
+    if cmd.contains('<') || cmd.contains('|') || cmd.contains('[') { ctx.copy_text(cmd.to_string()); return; }
+    let args: Vec<&str> = mots.iter().skip(1).copied().collect();
+    crate::medias::console(&args);
 }

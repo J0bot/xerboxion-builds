@@ -19,6 +19,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod infini;
+mod portail;   // (12.12) le mode portail : l'écran comme une fenêtre (la tête suivie, la projection hors axe)
+mod mains;   // (10.12) les mains : xb-mains envoie l'état de la main, le jeu en fait une manette (modéliser en 3D avec les mains)
 
 use bevy::asset::RenderAssetUsages;
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -652,9 +654,14 @@ fn main() {
         .insert_resource(Touches::charger(dossier_jeu().join("touches.json")))
         .insert_resource(Orbite { lacet: 0.7, tangage: 0.6, distance: 14.0 })
         .init_resource::<Occupe>()
+        .insert_resource(mains::Mains::ecouter())
         .add_systems(Startup, (preparer, infini::preparer))
-        .add_systems(Update, ((lettres, registre_arrive, aide_touches, console, entrees, depart).chain(), touches_fenetre, camera, grille))
+        .add_systems(Update, ((lettres, registre_arrive, aide_touches, console, entrees, depart).chain(), touches_fenetre, camera, grille, mains::dessiner, mains::dessiner_corps))
         .add_systems(Update, (infini::entrees, infini::physique, infini::morceaux, infini::camera).chain().after(lettres))
+        .init_resource::<portail::Yeux>()
+        .init_resource::<portail::Piece>()
+        // (12.12) le portail sur tous les écrans : une fenêtre et une caméra par écran, puis chaque caméra à la place des yeux
+        .add_systems(Update, (portail::ouvrir, portail::camera.after(camera).after(infini::camera)))
         .add_systems(EguiPrimaryContextPass, (hud, infini::hud).chain())
         .run();
 }
@@ -1248,7 +1255,7 @@ fn basculer_menu(e: &mut Etat, page: usize) {
 #[allow(clippy::too_many_arguments)]
 fn entrees(clavier: Res<ButtonInput<KeyCode>>, manettes: Query<&Gamepad>, temps: Res<Time>, mut etat: ResMut<Etat>, mut monde: ResMut<Monde>,
            mut orb: ResMut<Orbite>, mut commands: Commands, rendu: Option<Res<Rendu>>, anciens: Query<Entity, With<BionPose>>, mut occ: ResMut<Occupe>,
-           registre: Res<Registre>, touches: Res<Touches>) {
+           registre: Res<Registre>, touches: Res<Touches>, mut mains: ResMut<mains::Mains>) {
     if std::mem::take(&mut etat.saute) || !etat.jeu || etat.console || etat.aide || etat.ecran_touches || etat.attente > 0.0 { return; }
     let geste = |g: Geste| touches.appui(&clavier, g);
     let tient = |g: Geste| touches.tenu(&clavier, g);
@@ -1359,6 +1366,15 @@ fn entrees(clavier: Res<ButtonInput<KeyCode>>, manettes: Query<&Gamepad>, temps:
         etat.y = (etat.y + dm.y).max(0);
         etat.z += dm.z;
     }
+    // (10.12) la main (xb-mains) : le curseur, la caméra, la sorte, l'export ; poser et enlever passent plus bas, comme une touche
+    let om = mains.image((etat.x, etat.y, etat.z), quart);
+    if let Some(c) = om.curseur { etat.x = c.0; etat.y = c.1; etat.z = c.2; }
+    orb.lacet += om.orbite.x;
+    if let Some((l, tg)) = mains.gyro_orbite(orb.lacet, orb.tangage) { orb.lacet = l; orb.tangage = tg; }   /* le xion tenu en main tourne la scène */
+    orb.tangage = (orb.tangage + om.orbite.y).clamp(0.15, 1.45);
+    if let Some(m) = om.message { dire(&mut etat, m, 3.0); }
+    if om.sorte_suivante { etat.sorte = (etat.sorte + 1) % 8; let s = etat.sorte; dire(&mut etat, format!("{} {}", Sorte::TOUTES[s].signe(), Sorte::TOUTES[s].nom()), 1.5); }
+    if om.exporter { let r = exporter_sc(&monde); dire(&mut etat, r, 5.0); }
     if geste(Geste::Mode) || pad(GamepadButton::Select) {
         if a_cubion(&monde) || monde.mode > 0 || monde.op {
             monde.mode = if monde.mode == 0 { 1 } else { 0 };
@@ -1385,7 +1401,7 @@ fn entrees(clavier: Res<ButtonInput<KeyCode>>, manettes: Query<&Gamepad>, temps:
     }
     let mut change = false;
     let ici = (etat.x, etat.y, etat.z);
-    if geste(Geste::Poser) || pad(GamepadButton::South) {
+    if geste(Geste::Poser) || pad(GamepadButton::South) || om.poser {
         if occ.0.contains_key(&ici) {
             dire(&mut etat, "◌ la place est prise".into(), 1.2);
         } else if monde.mode == 0 && monde.stock[s] == 0 {
@@ -1403,7 +1419,7 @@ fn entrees(clavier: Res<ButtonInput<KeyCode>>, manettes: Query<&Gamepad>, temps:
             }
         }
     }
-    if geste(Geste::Enlever) || pad(GamepadButton::East) {
+    if geste(Geste::Enlever) || pad(GamepadButton::East) || om.enlever {
         if let Some(&i) = occ.0.get(&ici) {
             if i < monde.poses.len() {
                 let p = monde.poses.remove(i);
@@ -1413,6 +1429,22 @@ fn entrees(clavier: Res<ButtonInput<KeyCode>>, manettes: Query<&Gamepad>, temps:
         }
     }
     if change { garder(&monde); if let Some(r) = rendu { refaire(&mut commands, &monde, &r, &anciens, &mut occ); } }
+}
+
+/// (10.12) la scène pour SolidCraft : chaque bion (16 mm) et chaque cubion (16 × son échelle), à sa place ; le jeu a Y en haut, SolidCraft Z
+fn exporter_sc(m: &Monde) -> String {
+    let cubes: Vec<xbxr::solidcraft::Cube> = m.poses.iter().map(|p| { let e = p.echelle as f32; let c = |v: i32| (v as f32 + e / 2.0) * 16.0;
+        xbxr::solidcraft::Cube { centre: [c(p.x), -c(p.z), c(p.y)], cote: e * 16.0 } }).collect();
+    if cubes.is_empty() { return "◌ rien à exporter : pince pour poser des bions".into(); }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let chaoxion = dossier_jeu().parent().map(|p| p.join("chaoxion")).filter(|p| p.exists());
+    let d = chaoxion.map(|c| c.join("modeles")).unwrap_or_else(|| dossier_jeu().join("modeles"));
+    let _ = std::fs::create_dir_all(&d);
+    let f = d.join(format!("xbxr-{t}.sc"));
+    match std::fs::write(&f, xbxr::solidcraft::fichier_sc(&format!("xbxr-{t}"), &cubes)) {
+        Ok(()) => format!("◱ SolidCraft : {} ({} cubes)", f.display(), cubes.len()),
+        Err(e) => format!("✗ l'export : {e}"),
+    }
 }
 
 /// un cubion plein de 3 x 3 x 3 bions de 1 qui contient ce point ? (son coin)
@@ -1436,7 +1468,7 @@ fn fusionner(m: &mut Monde, c: (i32, i32, i32)) {
     m.poses.push(Pose { x: c.0, y: c.1, z: c.2, echelle: 3, sorte });
 }
 
-fn camera(etat: Res<Etat>, orb: Res<Orbite>, molette: Res<AccumulatedMouseScroll>, mut orb_m: Local<f32>, mut cams: Query<&mut Transform, With<Camera3d>>) {
+fn camera(etat: Res<Etat>, orb: Res<Orbite>, molette: Res<AccumulatedMouseScroll>, mut orb_m: Local<f32>, mut cams: Query<&mut Transform, (With<Camera3d>, Without<portail::Secondaire>)>) {
     if etat.monde { return; }
     if *orb_m == 0.0 { *orb_m = orb.distance; }
     *orb_m = (*orb_m * (1.0 - molette.delta.y * 0.08)).clamp(4.0, 60.0);

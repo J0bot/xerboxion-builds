@@ -114,6 +114,11 @@ impl Attente {
         let fil = std::thread::spawn(move || {
             let tours = ["◐", "◓", "◑", "◒"];
             let mut i = 0;
+            // (07.12, RS-7) : l'animation n'apparaît que si ça dure plus d'1 seconde
+            for _ in 0..10 {
+                if f2.load(std::sync::atomic::Ordering::Relaxed) { return; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             while !f2.load(std::sync::atomic::Ordering::Relaxed) {
                 let t = m2.lock().map(|s| s.clone()).unwrap_or_default();
                 let mut e = std::io::stderr();
@@ -143,4 +148,20 @@ impl Drop for Attente {
             let _ = f.join();
         }
     }
+}
+
+/// Une question au terminal, avec sa réponse par défaut (hors terminal : la réponse par défaut, sans attendre).
+pub fn demander(question: &str, defaut: &str) -> String {
+    use std::io::Write;
+    if !interactif() {
+        return defaut.to_string();
+    }
+    print!("  {} {} {} ", cyan("?"), question, pale(&format!("[{defaut}]")));
+    let _ = std::io::stdout().flush();
+    let mut l = String::new();
+    if std::io::stdin().read_line(&mut l).is_err() {
+        return defaut.to_string();
+    }
+    let l = l.trim();
+    if l.is_empty() { defaut.to_string() } else { l.to_string() }
 }

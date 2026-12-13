@@ -14,12 +14,14 @@ pub struct Niveau {
     pub compte: bool,
 }
 
-pub const NIVEAUX: [Niveau; 5] = [
+pub const NIVEAUX: [Niveau; 6] = [
     Niveau { nom: "bion", glyphe: "trion", ouvre: "l'atelier et ses ploxions", compte: false },
     Niveau { nom: "xion", glyphe: "wormion", ouvre: "tes appareils et ton réseau : l'ordion, le maillage", compte: false },
     Niveau { nom: "xeroction", glyphe: "ion", ouvre: "le compte et le nexus", compte: true },
     Niveau { nom: "xerboxion", glyphe: "tsoin", ouvre: "tout", compte: true },
-    Niveau { nom: "chill-tekk", glyphe: "portion", ouvre: "tout, habillé chill-tekk", compte: true },
+    Niveau { nom: "chill-tekk", glyphe: "portion", ouvre: "tout, habillé chill-tekk ; les tsoins partent quand tu le décides", compte: true },
+    // (11.12, RS-7 « rien qui tourne, pas de tsoins et rien, c'est le mode chill ») : ≠ chill-tekk (les tsoins à la main)
+    Niveau { nom: "chill", glyphe: "koin", ouvre: "rien ne tourne : aucun tsoin, rien en fond", compte: false },
 ];
 
 pub fn niveau(nom: &str) -> Option<&'static Niveau> {
@@ -45,7 +47,7 @@ fn sans_accents(s: &str) -> String {
 pub fn normaliser(s: &str) -> Option<&'static str> {
     let s = sans_accents(s.trim());
     let s = match s.as_str() {
-        "chill" | "chilltekk" | "chill-tech" | "chilltech" | "chill_tekk" => "chill-tekk",
+        "chilltekk" | "chill-tech" | "chilltech" | "chill_tekk" => "chill-tekk",
         "xer-boxion" => "xerboxion",
         x => x,
     };
@@ -202,7 +204,8 @@ mod tests {
 
     #[test]
     fn alias_des_modes() {
-        assert_eq!(normaliser("chill"), Some("chill-tekk"));
+        assert_eq!(normaliser("chill"), Some("chill"));   // (11.12) chill ≠ chill-tekk
+        assert_eq!(normaliser("chilltekk"), Some("chill-tekk"));
         assert_eq!(normaliser("Chill-Tech"), Some("chill-tekk"));
         assert_eq!(normaliser("XERBOXION"), Some("xerboxion"));
         assert_eq!(normaliser("xéroction"), Some("xeroction"));

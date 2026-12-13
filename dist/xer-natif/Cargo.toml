@@ -19,7 +19,8 @@ path = "src/main.rs"
 
 [dependencies]
 xerminal = { path = "../xerminal" }   # (07.12) le xerminal en Rust, embarqué dans le cube
-xbench = { path = "../xbench" }   # (07.12) le ploxion benchmark en natif dans xb labo : le même cœur que xb bench
+xbench = { path = "../xbench" }
+ploxions-natifs = { path = "../ploxions-natifs" }   # (07.12) les ploxions natifs : un fichier Rust dans ../ploxions-natifs/src/p = une entrée de la face « ✎ ploxions »   # (07.12) le ploxion benchmark en natif dans xb labo : le même cœur que xb bench
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts", "persistence"] }
 egui = "0.29"
 serde = { version = "1", features = ["derive"] }
@@ -30,10 +31,28 @@ qrcodegen = "1.8"   # la fiche du mode labo : le QR d'une adresse, à scanner av
 # Pas de heic : aucun décodeur en Rust pur (libheif est en C) ; une pièce heic s'ouvre dans la visionneuse du système.
 # le codec des glyphes de RS-7, porté au bit près du JavaScript du labo, et le cadre xer-2 en glyphes (le rice) : ../glyphes, sans dépendance
 glyphes = { path = "../glyphes" }
+# (07.12) coller dans coord (Ctrl+V) : une capture d'écran, des fichiers copiés dans l'explorateur ; Rust pur sous Windows (clipboard-win)
+# (07.12, RS-7 : « il faut un vrai lecteur natif, pas le lecteur multimédia ») : le son en Rust (cpal + symphonia), dans xb labo
+rodio = { version = "0.22", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+# (07.12) le numéro de séquence du presse-papiers (Windows) : une capture neuve (Win+Maj+S, Win+V) se voit sans attendre le relâché de V
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
 
 [profile.release]
 opt-level = "s"
 lto = true
 strip = true
-panic = "abort"
+panic = "unwind"   # (07.12) un ploxion qui panique est rattrapé (catch_unwind), la fenêtre reste
+
+# (12.12, RS-7 « il faut trouver un moyen de faire des builds en 10 secondes ») : le profil des coureurs à chaque push. Sans LTO et en
+# incrémental : seul ce qui a changé se recompile (la compilation est gardée sur le coureur). « release » (LTO, le plus petit) reste pour
+# les versions qu'on fige.
+[profile.rapide]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+

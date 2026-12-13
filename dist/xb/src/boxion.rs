@@ -26,7 +26,7 @@ pub fn devenir(coureur: bool) -> i32 {
         Err(e) => println!("  ◌ {e}"),
     }
     if coureur {
-        return crate::coureur::devenir(crate::coureur::Opts { jeton: None, nom: None, sans_service: false });
+        return crate::coureur::devenir(crate::coureur::Opts { jeton: None, compte: None, nom: None, sans_service: false });
     }
     println!("  {}", term::pale("aussi coureur du nexus (la moitié de la machine pour les builds) : xb devenir coureur --jeton …"));
     0

@@ -244,9 +244,90 @@ pub fn maj(cle: Option<String>) -> i32 {
             None => println!("  {} {p} : pas téléchargé (hors ligne ?)", term::jaune("◇")),
         }
     }
+    // (07.12, RS-7 sur l'ordi du baby-foot, sans Internet : « le binaire de ma clé ne se lance pas, même avec chmod et sudo ») : une clé
+    // FAT/exFAT est montée sans le droit d'exécuter (noexec) ; un script lu par sh passe toujours : il copie le bon binaire là où xb vit
+    for p in ["xb-windows-x86_64.exe", "xb-linux-x86_64", "xb-linux-aarch64"] {
+        if let Some(h) = sha(&base.join("bin").join(p)) {
+            let _ = std::fs::write(base.join("bin").join(format!("{p}.sha256")), format!("{h}\n"));
+        }
+    }
+    let _ = std::fs::write(base.join("installer.sh"), INSTALLER_SH);
+    let _ = std::fs::write(base.join("installer.cmd"), INSTALLER_CMD);
     noter(&base);
     println!("  {} la clé est à jour ({n} binaire(s) remplacé(s)) ; l'état de chaque fichier est noté : xb usb montrera tes changements", term::vert("✓"));
+    println!("    {}", term::pale("sans Internet, sur une autre machine : sh <clé>/xerboxion/installer.sh (Linux, le Pi) · <clé>\\xerboxion\\installer.cmd (Windows) · ou xb usb installer"));
     0
+}
+
+const INSTALLER_SH: &str = r#"#!/bin/sh
+# xb depuis la clé USB, sans Internet (07.12.2026) : sh /media/<toi>/<clé>/xerboxion/installer.sh
+# la clé est souvent montée sans le droit d'exécuter : on copie le binaire là où xb vit, puis on le lance de là
+set -e
+ICI="$(cd "$(dirname "$0")" && pwd)"
+case "$(uname -m)" in
+  x86_64|amd64) B=xb-linux-x86_64 ;;
+  aarch64|arm64) B=xb-linux-aarch64 ;;
+  *) echo "✗ $(uname -m) : pas de binaire xb pour cette machine sur la clé"; exit 1 ;;
+esac
+[ -f "$ICI/bin/$B" ] || { echo "✗ $ICI/bin/$B manque : xb usb maj sur une machine connectée"; exit 1; }
+if [ -f "$ICI/bin/$B.sha256" ] && command -v sha256sum >/dev/null; then
+  [ "$(sha256sum "$ICI/bin/$B" | cut -d' ' -f1)" = "$(cut -c1-64 "$ICI/bin/$B.sha256")" ] || { echo "✗ l'empreinte de $B ne correspond pas : la clé est abîmée ?"; exit 1; }
+fi
+D="${XERBOXION_HOME:-$HOME/xerboxion}/bin"
+mkdir -p "$D"
+cp "$ICI/bin/$B" "$D/xb.neuf" && chmod +x "$D/xb.neuf" && mv -f "$D/xb.neuf" "$D/xb"
+echo "✓ xb installé depuis la clé : $D/xb ($("$D/xb" --version 2>/dev/null | grep -m1 -o 'xb [0-9.]*' || echo '?'))"
+case ":$PATH:" in *":$D:"*) ;; *) echo "  ajoute-le au PATH : echo 'export PATH="$D:\$PATH"' >> ~/.bashrc" ;; esac
+"#;
+
+const INSTALLER_CMD: &str = "@echo off\r\nrem xb depuis la cle USB, sans Internet (07.12.2026)\r\nset D=%USERPROFILE%\\xerboxion\\bin\r\nif not exist \"%D%\" mkdir \"%D%\"\r\ncopy /Y \"%~dp0bin\\xb-windows-x86_64.exe\" \"%D%\\xb.exe\" >nul && echo ok : xb installe depuis la cle dans %D%\r\n";
+
+/// xb usb installer (07.12) : le binaire de la clé (le plus récent) remplace celui de cette machine, sans Internet.
+pub fn installer(cle: Option<String>) -> i32 {
+    let Some(c) = une_cle(cle) else {
+        println!("  ✗ pas de clé (ou plusieurs) : --cle E: (Windows) ou --cle /media/…");
+        return 1;
+    };
+    let nom = if cfg!(windows) { "xb-windows-x86_64.exe" } else if cfg!(target_arch = "aarch64") { "xb-linux-aarch64" } else { "xb-linux-x86_64" };
+    let src = c.join("xerboxion").join("bin").join(nom);
+    let Ok(b) = std::fs::read(&src) else {
+        println!("  ✗ {} manque : xb usb maj sur une machine connectée", src.display());
+        return 1;
+    };
+    if let Ok(attendu) = std::fs::read_to_string(src.with_file_name(format!("{nom}.sha256"))) {
+        let h = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&b));
+        if attendu.trim() != h {
+            println!("  ✗ l'empreinte de {nom} ne correspond pas : la clé est abîmée ?");
+            return 1;
+        }
+    }
+    let d = conf::home().join("bin");
+    let _ = std::fs::create_dir_all(&d);
+    let cible = d.join(if cfg!(windows) { "xb.exe" } else { "xb" });
+    let neuf = d.join(if cfg!(windows) { "xb.neuf.exe" } else { "xb.neuf" });
+    if std::fs::write(&neuf, &b).is_err() {
+        println!("  ✗ {} ne s'écrit pas", neuf.display());
+        return 1;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&neuf, std::fs::Permissions::from_mode(0o755));
+    }
+    // Windows : l'exe en cours ne se remplace pas, il se renomme d'abord
+    if cfg!(windows) && cible.is_file() {
+        let _ = std::fs::rename(&cible, d.join("xb.ancien.exe"));
+    }
+    match std::fs::rename(&neuf, &cible) {
+        Ok(()) => {
+            println!("  {} xb installé depuis la clé : {}", term::vert("✓"), cible.display());
+            0
+        }
+        Err(e) => {
+            println!("  ✗ {} : {e}", cible.display());
+            1
+        }
+    }
 }
 
 pub fn planifier(commande: &str, cle: Option<String>, pour: Option<String>) -> i32 {
@@ -299,8 +380,8 @@ fn signe_par_moi(script: &Path) -> Result<(), String> {
     if !sig.is_file() {
         return Err("pas de signature".into());
     }
-    let o = crate::gpg::cmd().args(["--batch", "--status-fd", "1", "--verify"]).arg(&sig).arg(script).output().map_err(|_| "gpg n'est pas là")?;
-    let t = String::from_utf8_lossy(&o.stdout).to_string();
+    let (_, o) = crate::gpg::sortie(&["--batch".as_ref(), "--status-fd".as_ref(), "1".as_ref(), "--verify".as_ref(), sig.as_os_str(), script.as_os_str()]).ok_or("gpg n'est pas là")?;
+    let t = String::from_utf8_lossy(&o).to_string();
     // VALIDSIG <empreinte de la sous-clé> … <empreinte de la clé primaire>
     let bon = t.lines().any(|l| l.starts_with("[GNUPG:] VALIDSIG") && l.split_whitespace().any(|x| x.eq_ignore_ascii_case(&fpr)));
     if bon { Ok(()) } else { Err("signature absente, fausse, ou d'une autre clé".into()) }

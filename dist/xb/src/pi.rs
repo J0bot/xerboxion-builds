@@ -46,6 +46,57 @@ pub fn lancer() -> i32 {
     0
 }
 
+/// xb xion pi check (07.12, RS-7 : « un check de π pour tout le xion entier, et sur coord aussi ») : chaque appareil du compte dit à
+/// combien de chiffres il en est (son battement, CubionLink) ; tous doivent dire la même chose qu'ici. --coord pose le bilan dans coord.
+pub fn check(coord: bool) -> i32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let d = profondeur(now);
+    let chiffres = format!("{}.{}", &PI[..1], &PI[1..(d as usize).min(PI.len())]);
+    let (mut bons, mut faux, mut muets) = (vec![], vec![], vec![]);
+    for a in crate::presence::appareils() {
+        let nom = a["nom"].as_str().unwrap_or("?").to_string();
+        let vivant = a["vivant"].as_bool().unwrap_or(false);
+        let p = a["infos"]["pi"].as_str().and_then(|x| x.trim_matches('"').parse::<i64>().ok()).or_else(|| a["infos"]["pi"].as_i64());
+        match p {
+            Some(x) if x == d => bons.push(format!("{nom}{}", if vivant { "" } else { " (endormi)" })),
+            Some(x) => faux.push(format!("{nom} : π {x}")),
+            None => muets.push(nom),
+        }
+    }
+    // un même appareil peut avoir plusieurs fiches (anciennes clés) : une fois chacun ; un nom à π d ne compte plus comme muet
+    let base = |x: &String| x.split(" (").next().unwrap_or(x).split(" : ").next().unwrap_or(x).to_string();
+    bons.sort();
+    bons.dedup_by(|a, b| base(a) == base(b));
+    let vus: Vec<String> = bons.iter().chain(faux.iter()).map(base).collect();
+    muets.retain(|m| !vus.contains(m));
+    muets.sort();
+    muets.dedup();
+    faux.sort();
+    faux.dedup();
+    println!();
+    println!("  π {d} ici : {chiffres}");
+    println!("  {} {} appareil(s) à π {d} : {}", crate::term::vert("✓"), bons.len(), bons.join(", "));
+    if !faux.is_empty() {
+        println!("  ✗ {} pas d'accord : {}", faux.len(), faux.join(", "));
+    }
+    if !muets.is_empty() {
+        println!("  ◌ {} sans π (un xb d'avant CubionLink, ou un ESP : xb maj, ou reflasher) : {}", muets.len(), muets.join(", "));
+    }
+    println!();
+    if coord {
+        let msg = format!(
+            "◈ check π du xion : π {d} = {chiffres} ({d} chiffres, {} au 1er janvier). ✓ {} à π {d} : {}{}{}",
+            d + 1,
+            bons.len(),
+            bons.join(", "),
+            if faux.is_empty() { String::new() } else { format!(" · ✗ pas d'accord : {}", faux.join(", ")) },
+            if muets.is_empty() { String::new() } else { format!(" · ◌ sans π : {}", muets.join(", ")) }
+        );
+        return crate::passer_ou_dire(&["coord".into(), msg]);
+    }
+    if faux.is_empty() { 0 } else { 1 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

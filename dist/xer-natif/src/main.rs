@@ -28,13 +28,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // release : pas de console derrière la fenêtre
 
 mod api;
+mod banc;
+mod chaoxion;
 mod fournisseurs;
+mod gardien;   // (12.12) ◈ le gardien : ce qui doit tourner, relancé seul ; xb labo le lance s'il ne tourne pas
 mod ecran;
 mod jeux;
 mod labo;
 mod logo;
 mod tsoin;
 mod medias;
+mod portail;
 mod modele;
 
 use std::collections::{HashMap, VecDeque};
@@ -1724,6 +1728,19 @@ fn sonde(args: &Args) {
 }
 
 fn main() {
+    // (07.12, RS-7 : « aller à l'onglet rice fait crash le jeu ») : une panique s'écrit dans <home>/journal/xer-natif.log (le message, où, la
+    // pile), au lieu de disparaître avec la fenêtre
+    std::panic::set_hook(Box::new(|info| {
+        let pile = std::backtrace::Backtrace::force_capture();
+        let ligne = format!("{} · panique : {info}\n{pile}\n", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let d = xbench::home().join("journal");
+        let _ = std::fs::create_dir_all(&d);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("xer-natif.log")) {
+            use std::io::Write;
+            let _ = f.write_all(ligne.as_bytes());
+        }
+        eprintln!("{ligne}");
+    }));
     let args = match args() {
         Ok(a) => a,
         Err(e) => {

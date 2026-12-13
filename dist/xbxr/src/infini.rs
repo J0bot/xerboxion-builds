@@ -231,7 +231,7 @@ fn mesh_de(m: Maillage) -> Mesh {
 #[allow(clippy::too_many_arguments)]
 pub fn entrees(mut commands: Commands, infini: Option<ResMut<Infini>>, mut etat: ResMut<Etat>, clavier: Res<ButtonInput<KeyCode>>,
                souris: Res<ButtonInput<MouseButton>>, mouvement: Res<AccumulatedMouseMotion>, molette: Res<AccumulatedMouseScroll>,
-               manettes: Query<&Gamepad>, touches: Res<Touches>, temps: Res<Time>, mut cams: Query<Entity, With<Camera3d>>) {
+               manettes: Query<&Gamepad>, touches: Res<Touches>, temps: Res<Time>, mut cams: Query<Entity, (With<Camera3d>, Without<crate::portail::Secondaire>)>) {
     let Some(mut m) = infini else { return };
     if m.quitter || !etat.monde { return; }
     let dt = temps.delta_secs();
@@ -409,7 +409,7 @@ pub fn physique(infini: Option<ResMut<Infini>>, temps: Res<Time>, mut etat: ResM
 
 #[allow(clippy::too_many_arguments)]
 pub fn morceaux(mut commands: Commands, infini: Option<ResMut<Infini>>, rendu: Res<InfiniRendu>, rendu_bion: Option<Res<Rendu>>,
-                mut meshes: ResMut<Assets<Mesh>>, mut vus: Query<(&MorceauVu, &mut Transform)>, cams: Query<Entity, With<Camera3d>>) {
+                mut meshes: ResMut<Assets<Mesh>>, mut vus: Query<(&MorceauVu, &mut Transform)>, cams: Query<Entity, (With<Camera3d>, Without<crate::portail::Secondaire>)>) {
     let Some(mut m) = infini else { return };
     if m.quitter { return; }
 
@@ -515,7 +515,7 @@ fn joueur(commands: &mut Commands, r: &Rendu) -> Entity {
 /* ------------------------------------------------------------------ la caméra : orbitale, derrière le joueur */
 
 pub fn camera(infini: Option<ResMut<Infini>>, temps: Res<Time>, mut joueurs: Query<&mut Transform, (With<Joueur>, Without<Camera3d>)>,
-              mut cams: Query<&mut Transform, (With<Camera3d>, Without<Joueur>)>) {
+              mut cams: Query<&mut Transform, (With<Camera3d>, Without<Joueur>, Without<crate::portail::Secondaire>)>) {
     let Some(mut m) = infini else { return };
     if m.quitter { return; }
     let dt = temps.delta_secs_f64().min(0.1);

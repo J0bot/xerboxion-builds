@@ -45,7 +45,7 @@ pub fn ajouter(quoi: &str, texte: &str) {
     let maintenant = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_nanos()).unwrap_or(0);
     let entree = serde_json::json!({"t": conf::maintenant(), "machine": machine(), "quoi": quoi, "texte": texte}).to_string();
     let sortie = d.join(format!("{maintenant}.gpg"));
-    let enfant = crate::gpg::cmd().args(["--batch", "--yes", "--quiet", "--trust-model", "always", "--encrypt", "--recipient", &fpr, "--output"]).arg(&sortie).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let enfant = crate::gpg::cmd().args(["--batch", "--yes", "--quiet", "--trust-model", "always", "--encrypt", "--recipient", &fpr, "--output"]).arg(&sortie).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let ok = match enfant {
         Ok(mut e) => {
             if let Some(mut i) = e.stdin.take() {
@@ -73,6 +73,10 @@ pub fn cle(fichier: Option<&str>) -> i32 {
         }
         return 0;
     };
+    if !std::path::Path::new(f).is_file() {
+        println!("  ✗ {f} n'existe pas (exporte-la d'abord : gpg --homedir E:\\gnupg --export --armor RS-7 --output E:\\ma-cle.asc)");
+        return 1;
+    }
     // (07.12) PowerShell écrit « > » en UTF-16 : gpg ne le lit pas. On ramène le fichier en UTF-8 (une copie, à côté de la config).
     let brut = std::fs::read(f).unwrap_or_default();
     let utf8 = if brut.starts_with(&[0xFF, 0xFE]) || brut.starts_with(&[0xFE, 0xFF]) {
@@ -98,12 +102,19 @@ pub fn cle(fichier: Option<&str>) -> i32 {
         None => f,
     };
     // l'empreinte de la clé du fichier, sans rien importer d'abord
-    let o = crate::gpg::cmd().args(["--batch", "--with-colons", "--import-options", "show-only", "--import", f]).output();
-    let Ok(o) = o else {
-        println!("  ✗ gpg n'est pas là : installe-le (Windows : Gpg4win ; Linux : gnupg)");
+    // (07.12) la sortie va dans un FICHIER, jamais dans un tuyau : au premier lancement, gpg démarre son agent (keyboxd, gpg-agent) qui
+    // hérite du tuyau et ne le ferme jamais ; .output() attendait alors pour toujours (« ça crashe » sur Windows, juste après l'installation).
+    let sortie = conf::home().join("etat").join("gpg-cle.txt");
+    let _ = std::fs::create_dir_all(sortie.parent().unwrap());
+    let attente = term::Attente::new("je lis ta clé (gpg)");
+    let st = std::fs::File::create(&sortie).ok().and_then(|fic| crate::gpg::cmd().args(["--batch", "--with-colons", "--import-options", "show-only", "--import", f]).stdin(Stdio::null()).stdout(fic).stderr(Stdio::null()).status().ok());
+    drop(attente);
+    if st.is_none() {
+        println!("  ✗ gpg n'est pas là : installe-le (xb gpg)");
         return 1;
-    };
-    let texte = String::from_utf8_lossy(&o.stdout).to_string();
+    }
+    let texte = std::fs::read_to_string(&sortie).unwrap_or_default();
+    let _ = std::fs::remove_file(&sortie);
     if texte.lines().any(|l| l.starts_with("sec:")) {
         println!("  ✗ ce fichier contient une clé PRIVÉE : xb ne veut que la publique (gpg --export --armor), la privée reste sur ta clé USB");
         return 1;
@@ -112,7 +123,7 @@ pub fn cle(fichier: Option<&str>) -> i32 {
         println!("  ✗ aucune clé publique lisible dans {f}");
         return 1;
     };
-    let ok = crate::gpg::cmd().args(["--batch", "--quiet", "--import", f]).status().map(|s| s.success()).unwrap_or(false);
+    let ok = crate::gpg::cmd().args(["--batch", "--quiet", "--import", f]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         println!("  ✗ gpg n'a pas importé la clé");
         return 1;
@@ -143,9 +154,9 @@ pub fn lancer(args: &[String]) -> i32 {
         }
         Some("lire") => {
             for p in entrees() {
-                match crate::gpg::cmd().args(["--batch", "--quiet", "--decrypt"]).arg(&p).stderr(Stdio::null()).output() {
-                    Ok(o) if o.status.success() => {
-                        let j: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+                match crate::gpg::sortie(&["--batch".as_ref(), "--quiet".as_ref(), "--decrypt".as_ref(), p.as_os_str()]) {
+                    Some((true, o)) => {
+                        let j: Value = serde_json::from_slice(&o).unwrap_or(Value::Null);
                         println!("  {} {} · {} · {}", j["t"].as_str().unwrap_or(""), j["machine"].as_str().unwrap_or(""), j["quoi"].as_str().unwrap_or(""), j["texte"].as_str().unwrap_or(""));
                     }
                     _ => {

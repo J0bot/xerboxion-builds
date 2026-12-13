@@ -8,7 +8,7 @@
 
 [package]
 name = "xb"
-version = "2.0.1"
+version = "2.1.85"
 edition = "2021"
 license = "MIT"
 description = "xb : le CLI du xerboxion, en Rust"
@@ -18,13 +18,34 @@ name = "xb"
 path = "src/main.rs"
 
 [dependencies]
+if-addrs = "0.13"   # (12.12) l'ordion : le bonjour part par chaque carte réseau (le câble RJ45 entre deux PC, sans Internet)
+tsoin-codec = { path = "../../crates/tsoin-codec" }   # (12.12) xb fractale v1 : la bibliothèque de Babel (le codage arithmétique) sur le résidu
 sha1 = "0.10"   # xb repliquer : les empreintes du miroir du labo (sha1)
 sha2 = "0.10"   # xb devenir coureur : vérifier l'empreinte du coureur Gitea téléchargé
+rpassword = "7"   # xb lock : le mot de passe tapé sans écho
+flate2 = "1"   # (08.12) xb pi sauver --xion : l'image de la carte compressée en route
+x25519-dalek = { version = "2", features = ["static_secrets"] }   # (08.12) xb xion vpn : les clés WireGuard nées ici
+base64 = "0.22"
 xbench = { path = "../xbench" }   # le cœur de xb benchmark, partagé avec xbxr (xb xer)
+xerboxion-infrarouge = { path = "../infrarouge" }   # (07.12) le cœur infrarouge de Mysonied : xb xion ir
+glyphes = { path = "../glyphes" }   # (07.12) les glyphes du trikion sur les affiches (xb affiche), jamais un emoji
 serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["tls"] }   # le labo en HTTPS (rustls)
 qrcodegen = "1.8"   # le QR (Nayuki, MIT : le même encodeur que xb en JS, et que dist/xer-natif)
 getrandom = "0.2"   # le secret du flux d'appareil (l'aléa du système)
+lofty = "0.22"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }   # (10.12) xb obs : le websocket d'OBS (ws:// sur la machine ou le réseau local, sans TLS)
+socket2 = { version = "0.5", features = ["all"] }   # (11.12) le port 8733 des gyroscopes, partagé avec xb labo
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }   # (11.12) xb insta logo : le logo dessiné en Rust pur
+jpeg-encoder = "0.6"   # (11.12) et en JPEG (l'API d'Instagram ne prend que le JPEG)
+rs-rtl = "0.6"   # (12.12) xb sdr : la clé RTL-SDR (RTL2832U + R820T/R828D) en pur Rust par nusb, ni librtlsdr ni libusb ni Zadig (MIT)
+nusb = "0.2"   # (12.12) xb sdr : pourquoi la clé ne s'ouvre pas (pilote, droits, prise), son nœud /dev/bus/usb ; déjà tiré par rs-rtl
+rustfft = "6"   # (12.12) xb sdr spectre : la FFT, pur Rust
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }   # (12.12) xb reseau banc : une connexion par lien (câble, Wi-Fi), la même TLS que ureq
+webpki-roots = "0.26"   # (12.12) les racines, les mêmes que ureq
+
+[target.'cfg(target_os = "linux")'.dependencies]
+v4l = "0.14"   # (10.12) xb camera : les caméras V4L2 en pur Rust, le MJPEG tel quel (sans réencoder)
 
 [profile.release]
 opt-level = "s"
@@ -32,5 +53,18 @@ lto = true
 strip = true
 
 # xb cartes : les ports série de Windows et macOS (Linux : /sys, sans libudev)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_Registry", "Win32_UI_Shell"] }   # (11.12) xb tsoin ordion : la fenêtre, la souris, l'inactivité ; (12.12) xb sdr pilote : WinUSB sur la clé (SetupAPI, newdev, l'UAC)
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 serialport = { version = "4.10", default-features = false }
+
+# (12.12, RS-7 « il faut trouver un moyen de faire des builds en 10 secondes ») : le profil des coureurs à chaque push. Sans LTO et en
+# incrémental : seul ce qui a changé se recompile (la compilation est gardée sur le coureur). « release » (LTO, le plus petit) reste pour
+# les versions qu'on fige.
+[profile.rapide]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+

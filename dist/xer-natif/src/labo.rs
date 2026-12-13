@@ -66,6 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
+use crate::banc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
@@ -537,7 +538,9 @@ impl Labo {
         if let Some(p) = vers.parent() {
             std::fs::create_dir_all(p).map_err(|e| Echec::reseau(format!("{} : {e}", p.display())))?;
         }
-        let part = vers.with_extension("part");
+        // un .part par porteur : deux porteurs peuvent prendre la même pièce (la vignette et la grande)
+        let fil: String = format!("{:?}", thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
+        let part = vers.with_extension(format!("{fil}.part"));
         let ecrit = (|| -> Result<u64, Echec> {
             let mut f = std::fs::File::create(&part).map_err(|e| Echec::reseau(format!("{} : {e}", part.display())))?;
             let n = std::io::copy(&mut r.into_reader().take(PIECE_MAX + 1), &mut f).map_err(|e| Echec::reseau(format!("téléchargement : {e}")))?;
@@ -649,6 +652,9 @@ fn secondes_avant_minuit(t: i64) -> u64 {
 }
 
 /// Une capture de la fenêtre en PNG : `<dossier>/labo-natif-AAAAMMJJ-HHMMSS.png` (l'heure de Zurich).
+struct Rec { debut: Instant, dernier: Instant, images: Vec<image::RgbaImage> }
+static REC: std::sync::Mutex<Option<Rec>> = std::sync::Mutex::new(None);
+
 fn enregistrer_capture(dossier: &std::path::Path, image: &egui::ColorImage, t: i64) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dossier).map_err(|e| format!("{} : {e}", dossier.display()))?;
     let l = t + decalage_zurich(t);
@@ -993,8 +999,18 @@ enum CmdImage {
 }
 
 fn lancer_images(labo: Arc<Labo>, racine: PathBuf, tx: Sender<Msg>, ctx: egui::Context, rx: Receiver<CmdImage>) {
-    let _ = thread::Builder::new().name("images".into()).spawn(move || {
-        while let Ok(c) = rx.recv() {
+    // (07.12, RS-7 : « active le multithreading ») : 4 porteurs sur la même file (le réseau et le décodage en parallèle)
+    let rx = Arc::new(std::sync::Mutex::new(rx));
+    for n in 0..4 {
+        let (labo, racine, tx, ctx, rx) = (labo.clone(), racine.clone(), tx.clone(), ctx.clone(), rx.clone());
+        let _ = thread::Builder::new().name(format!("images-{n}")).spawn(move || loop {
+            let c = match rx.lock() {
+                Ok(r) => match r.recv() {
+                    Ok(c) => c,
+                    Err(_) => return,
+                },
+                Err(_) => return,
+            };
             let m = match c {
                 CmdImage::Vignette(p) => {
                     Msg::Vignette(p.id, piece_en_cache(&labo, &racine, &p).and_then(|f| decoder(&f, VIGNETTE_PX)).map(|(img, _)| img))
@@ -1012,8 +1028,8 @@ fn lancer_images(labo: Arc<Labo>, racine: PathBuf, tx: Sender<Msg>, ctx: egui::C
                 return;
             }
             ctx.request_repaint();
-        }
-    });
+        });
+    }
 }
 
 /// La lecture de coord : les derniers messages, puis ce qui arrive après, toutes les 15 s (ou plus tôt sur demande, jamais moins de
@@ -1126,6 +1142,8 @@ pub struct AppLabo {
     deplies: HashSet<i64>,
     brouillon: String,
     pieces: Vec<PathBuf>,
+    /// (08.12) les fichiers lâchés sur le xer, en attente d'une destination (coord, chaoxion, imprimante, xion…)
+    lache: Vec<PathBuf>,
     /// Ce qui est parti et attend la réponse (le texte revient dans le champ si l'envoi échoue).
     en_vol: Option<(String, Vec<PathBuf>)>,
     ploxions: Vec<Plx>,
@@ -1156,6 +1174,11 @@ pub struct AppLabo {
 
 impl AppLabo {
     pub fn new(cc: &eframe::CreationContext<'_>, labo: Labo, glyphes: bool, home: Option<PathBuf>) -> AppLabo {
+        // (11.12, RS-7 « xb labo allume les caméras et détecte les mouvements ») : xb mains au démarrage, si l'interrupteur est sur « avec »
+        ploxions_natifs::mains::au_demarrage();
+        // (12.12, docs/RESEAU-QUI-SE-REPARE.md, pas 2) : le gardien tient le pousseur de tsoins, l'ordion, le partage ; xb labo le lance
+        // s'il ne tourne pas (maintenant, puis chaque minute)
+        crate::gardien::veiller();
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         polices_avec_glyphes(&cc.egui_ctx);
         let captures = home.clone().or_else(home_par_defaut).unwrap_or_else(|| PathBuf::from(".")).join("captures");
@@ -1190,6 +1213,7 @@ impl AppLabo {
             deplies: HashSet::new(),
             brouillon: p.brouillon,
             pieces: Vec::new(),
+            lache: Vec::new(),
             en_vol: None,
             ploxions: Vec::new(),
             ploxions_erreur: None,
@@ -1216,11 +1240,64 @@ impl AppLabo {
     /// prend le focus, donc rien ne s'enlève), gardée dans `<home>/captures/labo-natif-AAAAMMJJ-HHMMSS.png` et mise en pièce du prochain
     /// message (avec le droit coord.envoyer). Rend vrai quand une pièce s'ajoute.
     fn capturer(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.input(|i| i.key_pressed(Key::F12) || (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::E))) {
+        // (11.12, RS-7 #5288 « il y a des traits qui apparaissent au hasard dans le xer ; il faut pouvoir faire des records de l'écran dans
+        // coord, comme un live, pour que le xerboxion puisse corriger ») : ⌘/Ctrl + Maj + R enregistre la fenêtre (4 images par seconde,
+        // 30 s au plus), puis l'animation (GIF) part en pièce du prochain message de coord
+        let rec_touche = ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::R));
+        let mut fini: Option<Vec<image::RgbaImage>> = None;
+        let mut enregistre = false;
+        if let Ok(mut g) = REC.lock() {
+            if rec_touche {
+                match g.take() {
+                    Some(r) => fini = Some(r.images),
+                    None => *g = Some(Rec { debut: Instant::now(), dernier: Instant::now() - Duration::from_secs(1), images: vec![] }),
+                }
+            }
+            if let Some(r) = g.as_mut() {
+                enregistre = true;
+                if r.dernier.elapsed() >= Duration::from_millis(250) {
+                    r.dernier = Instant::now();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("rec")));
+                let ecr = ctx.screen_rect();
+                p.text(egui::pos2(ecr.center().x, ecr.min.y + 6.0), egui::Align2::CENTER_TOP, format!("◉ enregistrement {} s · Ctrl+Maj+R : fin", r.debut.elapsed().as_secs()), egui::FontId::monospace(13.0), Color32::from_rgb(230, 80, 80));
+                if r.images.len() >= 120 { fini = g.take().map(|r| r.images); enregistre = false; }
+            }
+        }
+        if let Some(images) = fini.filter(|v| !v.is_empty()) {
+            let dossier = self.captures.clone();
+            self.info = Some((format!("◉ {} images : l'animation se prépare, puis elle part en pièce du prochain message", images.len()), Instant::now()));
+            std::thread::spawn(move || {
+                let _ = std::fs::create_dir_all(&dossier);
+                let f = dossier.join(format!("labo-natif-rec-{}.gif", maintenant()));
+                let ok = (|| -> Result<(), String> {
+                    let w = std::io::BufWriter::new(std::fs::File::create(&f).map_err(|e| e.to_string())?);
+                    let mut enc = image::codecs::gif::GifEncoder::new_with_speed(w, 10);
+                    enc.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| e.to_string())?;
+                    for im in images { enc.encode_frame(image::Frame::from_parts(im, 0, 0, image::Delay::from_numer_denom_ms(250, 1))).map_err(|e| e.to_string())?; }
+                    Ok(())
+                })();
+                match ok { Ok(()) => ploxions_natifs::tsoins::joindre(f), Err(e) => journal_fichier(&format!("enregistrement : {e}")) }
+            });
+        }
+        if !enregistre && ctx.input(|i| i.key_pressed(Key::F12) || (i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::E))) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
         }
         let image = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
         let Some(image) = image else { return false };
+        if enregistre {
+            // une image de l'enregistrement : réduite à 800 de large au plus
+            let [w, h] = image.size;
+            let octets: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            if let Some(im) = image::RgbaImage::from_raw(w as u32, h as u32, octets) {
+                let k = (800.0 / w as f32).min(1.0);
+                let im = if k < 1.0 { image::imageops::resize(&im, (w as f32 * k) as u32, (h as f32 * k) as u32, image::imageops::FilterType::Triangle) } else { im };
+                if let Ok(mut g) = REC.lock() { if let Some(r) = g.as_mut() { r.images.push(im); } }
+            }
+            return false;
+        }
         match enregistrer_capture(&self.captures, &image, maintenant()) {
             Ok(f) => {
                 if self.labo.jetons.envoi.is_some() && self.pieces.len() < PIECES_MAX {
@@ -1272,7 +1349,8 @@ impl AppLabo {
             e.angle += ecart * (dt * 9.0).min(1.0);
             ctx.request_repaint();
         }
-        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu", "⌂ fournisseurs", "♫ musique", "▶ films", "⊕ jeux", "⬡ xerbots", "⊟ usb"];
+        // (12.12, RS-7 « il faudrait que je voie dans xb labo tous les bails par rapport à ça ») : ◈ gardien, la dernière face
+        let faces = ["◬ pourriture-4", "⬡ xion", "⧗ benchmark", "▸ xerminal", "⧉ tmux", "ε epsylaeu", "⌂ fournisseurs", "♫ musique", "▶ films", "⊕ jeux", "⬡ xerbots", "⊟ usb", "✎ ploxions", "⌬ chaoxion", "◈ gardien"];
         let mut clic = false;
         let ecr = ctx.screen_rect();
         egui::Area::new(egui::Id::new("le-cube")).order(egui::Order::Foreground).movable(true).default_pos(egui::pos2(ecr.max.x - 150.0, ecr.max.y - 200.0)).show(ctx, |ui| {
@@ -1329,7 +1407,7 @@ impl AppLabo {
                     p.add(egui::Shape::closed_line(inner, egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(225, 232, 238, (60.0 + 120.0 * k) as u8))));
                 }
             }
-            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(12) as usize], egui::FontId::proportional(11.0), CLAIR);
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, faces[e.face.rem_euclid(faces.len() as i32) as usize], egui::FontId::proportional(11.0), CLAIR);
             if survol {
                 let d = ui.input(|i| i.raw_scroll_delta.y);
                 if d.abs() > 0.5 && e.molette.elapsed() > Duration::from_millis(180) {
@@ -1351,10 +1429,10 @@ impl AppLabo {
         if !e.ouvert {
             return;
         }
-        let face = e.face.rem_euclid(12);
+        let face = e.face.rem_euclid(faces.len() as i32);
         let mut ouvrir: Option<String> = None;
         let mut fermer = false;
-        egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(true).resizable(true).default_size([620.0, 420.0]).default_pos(egui::pos2(ctx.screen_rect().max.x - 820.0, ctx.screen_rect().max.y - 560.0)).show(ctx, |ui| {
+        egui::Window::new("◇ le xerboxion").id(egui::Id::new("cube-koins")).collapsible(true).resizable(true).default_size([820.0, 600.0]).max_size(ctx.screen_rect().size()).default_pos(egui::pos2(ctx.screen_rect().max.x - 820.0, ctx.screen_rect().max.y - 560.0)).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (i, f) in faces.iter().enumerate() {
                     if ui.selectable_label(face == i as i32, *f).clicked() {
@@ -1367,10 +1445,40 @@ impl AppLabo {
             });
             ui.separator();
             match face {
+                13 => crate::chaoxion::ui(ui, ctx),   // (08.12) ⌬ le chaoxion : un vrai explorateur, glisser-déposer
+                14 => crate::gardien::ui(ui),   // (12.12) ◈ le gardien : le même état que xb gardien, le réseau, son journal
                 7 => crate::medias::musique_ui(ui),
                 8 => crate::medias::films_ui(ui, &self.labo.base().to_string()),
                 9 => crate::jeux::ui(ui),
                 10 => crate::medias::xerbots_ui(ui),
+                12 => {
+                    // ✎ ploxions : les ploxions natifs (dist/ploxions-natifs/src/p), écrits en Rust, découverts au build
+                    let tous = ploxions_natifs::tous();
+                    let cle = egui::Id::new("ploxion-natif-choisi");
+                    let mut choisi: String = ui.data_mut(|d| d.get_temp::<String>(cle)).unwrap_or_else(|| tous.first().map(|p| p.id.to_string()).unwrap_or_default());
+                    ui.horizontal_wrapped(|ui| {
+                        for p in &tous {
+                            if ui.selectable_label(choisi == p.id, format!("{} {}", p.glyphe, p.nom)).clicked() {
+                                choisi = p.id.to_string();
+                            }
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(cle, choisi.clone()));
+                    ui.separator();
+                    match ploxions_natifs::trouver(&choisi) {
+                        Some(p) => {
+                            // (07.12, RS-7 : « je peux pas agrandir la fenêtre du xerboxion ») : la zone prend toute la place que la fenêtre lui donne
+                            egui::ScrollArea::vertical().id_salt("ploxion-natif").auto_shrink([false, false]).max_height(ui.available_height().max(360.0)).show(ui, |ui| {
+                                // un ploxion qui panique ne fait plus tomber xb labo : son erreur s'affiche à sa place
+                                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (p.ui)(ui))) {
+                                    let m = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                                    ui.label(RichText::new(format!("✗ le ploxion {} a planté : {m} (journal/xer-natif.log)", p.id)).color(Color32::from_rgb(230, 120, 90)));
+                                }
+                            });
+                        }
+                        None => { ui.label(RichText::new("aucun ploxion natif : ajoute un fichier dans dist/ploxions-natifs/src/p").weak()); }
+                    }
+                }
                 11 => {
                     // ⊟ usb : xb usb (santé, à jour, changements), et ses gestes ; la sortie de xb, telle quelle
                     ui.horizontal(|ui| {
@@ -1423,15 +1531,38 @@ impl AppLabo {
                 4 => {
                     // (07.12, RS-7 : « tmux, en vrai, c'est déjà le xion » ; « sans session, ça envoie à toutes ») : les sessions = des koins,
                     // un texte part dans la console choisie ou dans toutes ; xb xion tmux fait le contrôle (une faute corrigée, sinon rien ne part)
-                    if e.tmux.is_empty() || ui.small_button("↻ les sessions").clicked() {
-                        e.tmux = vec!["tout".into()];
-                        if let Ok(o) = xb_cmd().args(["xion", "tmux"]).env("NO_COLOR", "1").output() {
-                            for l in String::from_utf8_lossy(&o.stdout).lines() {
-                                if let Some(r) = l.trim().strip_prefix("⧉ ") {
-                                    if let Some(n) = r.split_whitespace().next() { e.tmux.push(n.to_string()); }
+                    // (07.12, RS-7 : « le xb labo, c'est catastrophique, le xer ne répondait plus ») : xb xion tmux interroge toutes les
+                    // machines (SSH, des secondes) : dans un fil à part, jamais dans le fil de la fenêtre ; la liste arrive quand elle arrive
+                    static TMUX_LISTE: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+                    static TMUX_SORTIE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+                    static TMUX_EN_COURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    use std::sync::atomic::Ordering as Ord_;
+                    if let Some(l) = TMUX_LISTE.lock().ok().and_then(|mut x| x.take()) {
+                        e.tmux = l;
+                    }
+                    if let Some(s) = TMUX_SORTIE.lock().ok().and_then(|mut x| x.take()) {
+                        e.sortie = s;
+                    }
+                    let en_cours = TMUX_EN_COURS.load(Ord_::Relaxed);
+                    if (e.tmux.is_empty() || ui.small_button(if en_cours { "… les sessions" } else { "↻ les sessions" }).clicked()) && !en_cours {
+                        if e.tmux.is_empty() {
+                            e.tmux = vec!["tout".into()];
+                        }
+                        TMUX_EN_COURS.store(true, Ord_::Relaxed);
+                        let ctx = ui.ctx().clone();
+                        thread::spawn(move || {
+                            let mut v = vec!["tout".to_string()];
+                            if let Ok(o) = xb_cmd().args(["xion", "tmux"]).env("NO_COLOR", "1").output() {
+                                for l in String::from_utf8_lossy(&o.stdout).lines() {
+                                    if let Some(r) = l.trim().strip_prefix("⧉ ") {
+                                        if let Some(n) = r.split_whitespace().next() { v.push(n.to_string()); }
+                                    }
                                 }
                             }
-                        }
+                            if let Ok(mut x) = TMUX_LISTE.lock() { *x = Some(v); }
+                            TMUX_EN_COURS.store(false, Ord_::Relaxed);
+                            ctx.request_repaint();
+                        });
                     }
                     ui.horizontal_wrapped(|ui| {
                         for n in e.tmux.clone() {
@@ -1444,9 +1575,16 @@ impl AppLabo {
                         let r = ui.add(egui::TextEdit::singleline(&mut e.commande).hint_text("un texte ou une commande").desired_width(320.0));
                         let go = ui.button("▸ envoyer").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
                         if go && !e.commande.trim().is_empty() {
-                            let o = xb_cmd().args(["tmux", "send", &e.tmux_cible, e.commande.trim()]).env("NO_COLOR", "1").output();
-                            e.sortie = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(err) => format!("xb ne se lance pas : {err}") };
+                            let (cible, texte) = (e.tmux_cible.clone(), e.commande.trim().to_string());
+                            e.sortie = format!("… vers {cible}");
                             e.commande.clear();
+                            let ctx = ui.ctx().clone();
+                            thread::spawn(move || {
+                                let o = xb_cmd().args(["tmux", "send", &cible, &texte]).env("NO_COLOR", "1").output();
+                                let s = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(err) => format!("xb ne se lance pas : {err}") };
+                                if let Ok(mut x) = TMUX_SORTIE.lock() { *x = Some(s); }
+                                ctx.request_repaint();
+                            });
                         }
                     });
                     if !e.sortie.is_empty() { ui.label(RichText::new(&e.sortie).monospace().size(11.5).color(CLAIR)); }
@@ -1596,7 +1734,7 @@ impl AppLabo {
         let c = cube_etat();
         let Ok(mut e) = c.lock() else { return };
         let x = e.xerminal.get_or_insert_with(xerminal_natif);
-        egui::Window::new("▸ xerminal").id(egui::Id::new("xerminal-base")).open(&mut ouvert).default_size([560.0, 300.0]).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(24.0, -64.0)).collapsible(true).show(ctx, |ui| {
+        egui::Window::new("▸ xerminal").id(egui::Id::new("xerminal-base")).open(&mut ouvert).default_size([560.0, 300.0]).default_pos(ctx.screen_rect().left_bottom() + egui::vec2(24.0, -380.0)).movable(true).resizable(true).collapsible(true).show(ctx, |ui| {
             ui.set_min_height(220.0);
             x.ui(ui);
         });
@@ -1726,8 +1864,22 @@ impl AppLabo {
         if self.en_vol.is_some() || (t.is_empty() && self.pieces.is_empty()) {
             return;
         }
-        let pieces = std::mem::take(&mut self.pieces);
+        let mut pieces = std::mem::take(&mut self.pieces);
         self.brouillon.clear();
+        // (07.12, « HTTP 422 : le texte ne peut contenir plus de 4000 caractères ») : un texte trop long part EN PIÈCE (collé-….txt),
+        // le message garde son début ; rien n'est refusé
+        let t = if t.chars().count() > 3900 && self.labo.jetons.envoi.is_some() {
+            let f = self.captures.join(format!("colle-{}.txt", maintenant()));
+            if std::fs::create_dir_all(&self.captures).is_ok() && std::fs::write(&f, &t).is_ok() {
+                pieces.push(f);
+                let debut: String = t.chars().take(300).collect();
+                format!("{debut}… (le texte entier : collé.txt)")
+            } else {
+                t
+            }
+        } else {
+            t
+        };
         self.en_vol = Some((t.clone(), pieces.clone()));
         self.envoyer_cmd(Cmd::Dire(t, pieces));
     }
@@ -1741,20 +1893,233 @@ impl AppLabo {
         self.envoyer_cmd(Cmd::Registre);
     }
 
-    /// Des fichiers lâchés sur la fenêtre : des pièces pour le prochain message.
-    fn deposer_si_lache(&mut self, ctx: &egui::Context) {
-        let laches: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if laches.is_empty() {
+    /// ◫ COLLER (07.12, RS-7 : « je dois pouvoir envoyer des captures d'écran, copier des gros textes ou envoyer des fichiers avec Ctrl+V,
+    /// ou les glisser dedans ; là c'est inutilisable »). Un gros texte collé (plus de 2 000 signes) devient une pièce `collé-….txt` au lieu
+    /// de remplir le champ ; une image du presse-papiers (Win+Maj+S, Impr. écran) devient un PNG en pièce ; des fichiers copiés dans
+    /// l'explorateur deviennent des pièces. egui avale Ctrl+V quand le presse-papiers n'a pas de texte : on le voit au relâché de V.
+    fn coller(&mut self, ctx: &egui::Context) {
+        // (07.12, RS-7 : « le Ctrl+V d'une capture Win+Maj+S ne marche toujours pas ; j'en fais plein d'affilée et j'utilise Win+V ») :
+        // sous Windows, le numéro de séquence du presse-papiers dit qu'il a changé ; une image neuve entre si la fenêtre a le focus à ce
+        // moment (Win+V choisit puis colle), sinon au prochain Ctrl pressé dans la fenêtre (Win+Maj+S, puis Ctrl+V)
+        #[cfg(windows)]
+        {
+            use std::cell::Cell;
+            thread_local! { static VU: Cell<u32> = const { Cell::new(0) }; static NEUF: Cell<bool> = const { Cell::new(false) }; static CTRL: Cell<bool> = const { Cell::new(false) }; }
+            let seq = clipboard_win::raw::seq_num().map(|n| n.get()).unwrap_or(0);
+            let focus = ctx.input(|i| i.focused);
+            let ctrl = ctx.input(|i| i.modifiers.command);
+            let ctrl_presse = ctrl && !CTRL.with(|c| c.get());
+            CTRL.with(|c| c.set(ctrl));
+            if seq != 0 && VU.with(|v| v.get()) == 0 {
+                VU.with(|v| v.set(seq));
+            } else if seq != 0 && seq != VU.with(|v| v.get()) {
+                VU.with(|v| v.set(seq));
+                NEUF.with(|n| n.set(true));
+                if focus && self.labo.jetons.envoi.is_some() && arboard::Clipboard::new().and_then(|mut c| c.get_image().map(|_| ())).is_ok() {
+                    let n = self.coller_presse_papiers();
+                    NEUF.with(|x| x.set(false));
+                    if n > 0 {
+                        self.info = Some(("◫ la capture du presse-papiers : en pièce".to_string(), Instant::now()));
+                    }
+                }
+            }
+            if ctrl_presse && focus && NEUF.with(|n| n.get()) && self.labo.jetons.envoi.is_some() {
+                if arboard::Clipboard::new().and_then(|mut c| c.get_image().map(|_| ())).is_ok() {
+                    let n = self.coller_presse_papiers();
+                    if n > 0 {
+                        self.info = Some(("◫ la capture : en pièce".to_string(), Instant::now()));
+                    }
+                }
+                NEUF.with(|x| x.set(false));
+            }
+        }
+        let gros: Vec<String> = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Paste(t) = e { (t.chars().count() > 2000).then(|| t.clone()) } else { None }).collect());
+        let texte_colle = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        let relache_v = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)));
+        if !gros.is_empty() {
+            // le gros texte ne va pas dans le champ : on le retire des événements avant que le champ le lise
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(t) if t.chars().count() > 2000)));
+        }
+        if (gros.is_empty() && !relache_v) || (relache_v && texte_colle && gros.is_empty()) {
             return;
         }
         if self.labo.jetons.envoi.is_none() {
-            self.erreur = Some("◫ les pièces demandent le droit coord.envoyer : xb coord jeton --coller".to_string());
+            self.erreur = Some("◫ coller une pièce demande le droit coord.envoyer : xb coord jeton --coller".to_string());
             return;
         }
-        for p in laches {
-            if p.is_file() && self.pieces.len() < PIECES_MAX && !self.pieces.contains(&p) {
-                self.pieces.push(p);
+        let mut ajoutes = 0;
+        for t in gros {
+            let f = self.captures.join(format!("colle-{}.txt", maintenant()));
+            if std::fs::create_dir_all(&self.captures).is_ok() && std::fs::write(&f, t).is_ok() && self.pieces.len() < PIECES_MAX {
+                self.pieces.push(f);
+                ajoutes += 1;
             }
+        }
+        if relache_v && !texte_colle {
+            ajoutes += self.coller_presse_papiers();
+        }
+        if ajoutes > 0 {
+            self.info = Some((format!("◫ {ajoutes} pièce(s) collée(s) : elles partent avec le prochain message"), Instant::now()));
+        }
+    }
+
+    /// Le presse-papiers → des pièces : les fichiers copiés, sinon l'image (une capture). Rend combien de pièces s'ajoutent ; ce qui rate va
+    /// dans le journal (pour comprendre, la prochaine fois).
+    fn coller_presse_papiers(&mut self) -> usize {
+        let mut ajoutes = 0;
+        let mut cb = match arboard::Clipboard::new() {
+            Ok(c) => c,
+            Err(e) => {
+                journal_fichier(&format!("coller : le presse-papiers ne s'ouvre pas : {e}"));
+                self.erreur = Some(format!("◫ le presse-papiers ne s'ouvre pas : {e}"));
+                return 0;
+            }
+        };
+        match cb.get().file_list() {
+            Ok(liste) => {
+                for p in liste {
+                    if p.is_file() && self.pieces.len() < PIECES_MAX && !self.pieces.contains(&p) {
+                        self.pieces.push(p);
+                        ajoutes += 1;
+                    }
+                }
+            }
+            Err(e) => journal_fichier(&format!("coller : pas de fichiers : {e}")),
+        }
+        if ajoutes == 0 {
+            match cb.get_image() {
+                Ok(img) => {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.bytes);
+                    match enregistrer_capture(&self.captures, &ci, maintenant()) {
+                        Ok(f) if self.pieces.len() < PIECES_MAX => {
+                            self.pieces.push(f);
+                            ajoutes += 1;
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.erreur = Some(format!("◫ l'image collée : {e}")),
+                    }
+                }
+                Err(e) => {
+                    journal_fichier(&format!("coller : pas d'image : {e}"));
+                    if ajoutes == 0 {
+                        self.erreur = Some(format!("◫ rien à coller (ni fichier ni image) : {e}"));
+                    }
+                }
+            }
+        }
+        ajoutes
+    }
+
+    /// Des fichiers lâchés sur la fenêtre : des pièces pour le prochain message.
+    /// (08.12, RS-7 : « le glisser-déposer directement dans le xer : c'est ce qui me débloque tout ») : un fichier lâché n'importe où
+    /// sur le xer attend sa destination dans le panneau ◫ (coord, le chaoxion, une imprimante pour un G-code, le xion pour un .ir,
+    /// le rice pour un .glyphes, ou l'ouvrir) ; survolé, le xer s'éclaire.
+    fn deposer_si_lache(&mut self, ctx: &egui::Context) {
+        let survol = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if survol {
+            let r = ctx.screen_rect();
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("depot-survol")));
+            p.rect_stroke(r.shrink(6.0), 0.0, egui::Stroke::new(2.0, Color32::from_rgb(201, 184, 255)));
+            p.text(r.center(), Align2::CENTER_CENTER, "◫ lâche ici", egui::FontId::proportional(28.0), Color32::from_rgb(201, 184, 255));
+        }
+        let laches: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        // (11.12) ✉ coord du ploxion tsoins : droit dans les pièces du prochain message (sans le droit d'écrire : le choix habituel, qui le dit)
+        let joints = ploxions_natifs::tsoins::prendre_a_joindre();
+        if !joints.is_empty() {
+            if self.labo.jetons.peut_ecrire() {
+                for p in joints { if p.is_file() && self.pieces.len() < PIECES_MAX && !self.pieces.contains(&p) { self.pieces.push(p); } }
+                self.info = Some(("✉ le tsoin attend dans coord : écris un mot et envoie".to_string(), std::time::Instant::now()));
+            } else { for p in joints { if !self.lache.contains(&p) { self.lache.push(p); } } }
+        }
+        for p in laches {
+            if p.exists() && !self.lache.contains(&p) {
+                self.lache.push(p);
+            }
+        }
+        if self.lache.is_empty() {
+            return;
+        }
+        let ext = |p: &PathBuf| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let tous_gcode = self.lache.iter().all(|p| matches!(ext(p).as_str(), "gcode" | "bgcode"));
+        let tous_ir = self.lache.iter().all(|p| ext(p) == "ir");
+        let un_rice = self.lache.len() == 1 && ext(&self.lache[0]) == "glyphes";
+        let mut faire: Option<&str> = None;
+        let k_imp = egui::Id::new("depot-imprimante");
+        let mut imp: String = ctx.data_mut(|d| d.get_temp(k_imp).unwrap_or_default());
+        egui::Window::new("◫ déposé").id(egui::Id::new("depot")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            for p in &self.lache {
+                ui.label(RichText::new(p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default()).monospace());
+            }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("✉ dans coord").on_hover_text("en pièces jointes du prochain message").clicked() {
+                    faire = Some("coord");
+                }
+                if ui.button("⌬ dans le chaoxion").clicked() {
+                    faire = Some("chaoxion");
+                }
+                if tous_ir && ui.button("◉ au xion (télécommandes)").clicked() {
+                    faire = Some("ir");
+                }
+                if un_rice && ui.button("◬ comme rice du xer").clicked() {
+                    faire = Some("rice");
+                }
+                if self.lache.len() == 1 && ui.button("◇ ouvrir").clicked() {
+                    faire = Some("ouvrir");
+                }
+                if ui.button("✕").clicked() {
+                    faire = Some("rien");
+                }
+            });
+            if tous_gcode {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut imp).hint_text("imprimante (epsilon…)").desired_width(140.0));
+                    if ui.add_enabled(!imp.trim().is_empty(), egui::Button::new("▤ imprimer")).clicked() {
+                        faire = Some("imprimer");
+                    }
+                });
+            }
+        });
+        ctx.data_mut(|d| d.insert_temp(k_imp, imp.clone()));
+        let Some(f) = faire else { return };
+        let fichiers = std::mem::take(&mut self.lache);
+        let lancer = |args: Vec<String>, ctx: &egui::Context| {
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                let o = xb_cmd().args(&args).env("NO_COLOR", "1").output();
+                let t = o.map(|o| String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").to_string()).unwrap_or_else(|e| e.to_string());
+                if let Ok(mut q) = DEPOT_RETOUR.lock() {
+                    *q = Some(t);
+                }
+                ctx.request_repaint();
+            });
+        };
+        let chemins: Vec<String> = fichiers.iter().map(|p| p.display().to_string()).collect();
+        match f {
+            "coord" => {
+                if self.labo.jetons.envoi.is_none() {
+                    self.erreur = Some("◫ les pièces demandent le droit coord.envoyer : xb coord jeton --coller".to_string());
+                }
+                for p in fichiers {
+                    if p.is_file() && self.pieces.len() < PIECES_MAX && !self.pieces.contains(&p) {
+                        self.pieces.push(p);
+                    }
+                }
+            }
+            "chaoxion" => lancer([vec!["chaoxion".to_string(), "deposer".to_string()], chemins].concat(), ctx),
+            "ir" => lancer([vec!["xion".to_string(), "ir".to_string(), "partager".to_string()], chemins].concat(), ctx),
+            "imprimer" => {
+                for c in chemins {
+                    lancer(vec!["imprimante".into(), "envoyer".into(), imp.trim().to_string(), c, "--lancer".into()], ctx);
+                }
+            }
+            "rice" => {
+                let dest = xbench::home().join("etat").join("xer.glyphes");
+                let r = std::fs::copy(&fichiers[0], &dest);
+                self.info = Some((if r.is_ok() { format!("◬ rice posé : {}", dest.display()) } else { "◬ le rice ne s'est pas copié".into() }, Instant::now()));
+            }
+            "ouvrir" => ouvrir_externe(&chemins[0]),
+            _ => {}
         }
     }
 
@@ -1876,13 +2241,19 @@ impl AppLabo {
         ui.horizontal(|ui| {
             let pret = !occupe && (!self.brouillon.trim().is_empty() || !self.pieces.is_empty());
             let aide = if self.labo.jetons.envoi.is_some() {
-                "Entrée envoie · Maj+Entrée : une ligne · un fichier lâché sur la fenêtre part en pièce"
+                "Entrée envoie · Maj+Entrée : une ligne · Ctrl+V : une capture, des fichiers, un gros texte · un fichier lâché sur la fenêtre part en pièce"
             } else {
                 "Entrée envoie · Maj+Entrée : une ligne"
             };
-            let r = ui.add(champ_coord(&mut self.brouillon, (ui.available_width() - 40.0).max(80.0)));
+            let r = ui.add(champ_coord(&mut self.brouillon, (ui.available_width() - 70.0).max(80.0)));
             if r.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift) {
                 envoyer = true;
+            }
+            if self.labo.jetons.envoi.is_some() && ui.small_button("◫").on_hover_text("coller : la capture ou les fichiers du presse-papiers (Ctrl+V marche aussi)").clicked() {
+                let n = self.coller_presse_papiers();
+                if n > 0 {
+                    self.info = Some((format!("◫ {n} pièce(s) collée(s)"), Instant::now()));
+                }
             }
             if ui.add_enabled(pret, egui::Button::new(if occupe { "…" } else { "↵" })).on_hover_text(aide).clicked() {
                 envoyer = true;
@@ -2105,6 +2476,49 @@ impl AppLabo {
         if issue.naviguer {
             ouvrir_externe(&adresse);
         }
+        if issue.brave {
+            let ok = if cfg!(windows) {
+                ["C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", "C:\\Program Files (x86)\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"]
+                    .iter()
+                    .find(|p| std::path::Path::new(p).is_file())
+                    .map(|p| std::process::Command::new(p).arg(&adresse).spawn().is_ok())
+                    .unwrap_or_else(|| std::process::Command::new("cmd").args(["/C", "start", "", "brave", &adresse]).spawn().is_ok())
+            } else {
+                ["brave-browser", "brave"].iter().any(|b| std::process::Command::new(b).arg(&adresse).spawn().is_ok())
+            };
+            if !ok {
+                self.erreur = Some("◇ Brave n'est pas là : ↗ navigateur".to_string());
+            }
+        }
+        if issue.telecharger {
+            let dossier = xbench::home().join("telechargements");
+            let nom = adresse.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("fichier").to_string();
+            let jeton = self.labo.jetons.envoi.clone().or_else(|| self.labo.jetons.lire.clone());
+            let base = self.labo.base().to_string();
+            let a = adresse.clone();
+            self.info = Some((format!("⇩ {nom}…"), Instant::now()));
+            std::thread::spawn(move || {
+                let mut r = ureq::get(&a).timeout(std::time::Duration::from_secs(600));
+                // le jeton seulement vers le labo lui-même
+                if let Some(j) = jeton.filter(|_| a.starts_with(&base)) {
+                    r = r.set("X-Xer-Jeton", &j);
+                }
+                let ok = r.call().ok().and_then(|rep| {
+                    let _ = std::fs::create_dir_all(&dossier);
+                    let f = dossier.join(&nom);
+                    let mut sortie = std::fs::File::create(&f).ok()?;
+                    std::io::copy(&mut rep.into_reader(), &mut sortie).ok()?;
+                    Some(f)
+                });
+                match ok {
+                    Some(f) => {
+                        journal_fichier(&format!("téléchargé : {}", f.display()));
+                        let _ = if cfg!(windows) { std::process::Command::new("explorer").arg(format!("/select,{}", f.display())).spawn() } else { std::process::Command::new("xdg-open").arg(&dossier).spawn() };
+                    }
+                    None => journal_fichier(&format!("téléchargement raté : {a}")),
+                }
+            });
+        }
         if issue.fermer {
             self.fiche = None;
         }
@@ -2117,6 +2531,10 @@ struct FicheIssue {
     fermer: bool,
     copier: bool,
     naviguer: bool,
+    /// (07.12, RS-7 : « quand je clique sur un lien, ça ouvre sur le browser, alors qu'on a un xer natif : il faut pouvoir télécharger
+    /// depuis là, ou ouvrir sur Brave ») : le fichier dans <xerboxion>/telechargements ; Brave
+    telecharger: bool,
+    brave: bool,
 }
 
 /// La texture du QR de la fiche et son côté en points : la hauteur `haut` au plus (300 points au plus), jamais moins de 3 pixels par module.
@@ -2536,6 +2954,12 @@ fn xerminal_natif() -> xerminal::Xerminal {
 }
 
 /// Une commande xb, sans console qui s'ouvre sous Windows (xb labo est une fenêtre : chaque xb lancé ouvrait un terminal noir).
+/// La dernière ligne de xb après un dépôt (le chaoxion, une imprimante…), montrée dans le bandeau.
+static DEPOT_RETOUR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// (08.12) pour les onglets dans d'autres fichiers (le chaoxion) : le même xb, sans fenêtre sous Windows
+pub fn xb_cmd_pub() -> std::process::Command { xb_cmd() }
+
 fn xb_cmd() -> std::process::Command {
     let mut c = std::process::Command::new(xb_exe());
     #[cfg(windows)]
@@ -2638,8 +3062,87 @@ fn bench_ui(ui: &mut egui::Ui, cible: &str) {
     });
 }
 
+/// (11.12, RS-7 #5277 « maintenant que j'ai Rosa et le bion, je veux les voir dans mon xer : on a le cube du xerboxion, mais je veux
+/// aussi le xion qui flotte, et le bion qui flotte, et que je clique dessus et que ça s'ouvre : ça devient un kion ») : Rosa (le xion, 96)
+/// et bion-1 (le bion, 64) tournent lentement autour du cube, à leur taille ; le survol les arrête ; bion-1 prend la pose de son gyroscope
+/// quand il parle (UDP 8733) ; un clic ouvre son ploxion (Rosa : les xerbots ; bion-1 : mon cubion)
+fn kions_flottants(ctx: &egui::Context) {
+    let Some(cube) = ctx.memory(|m| m.area_rect(egui::Id::new("le-cube"))) else { return };
+    let centre_cube = cube.center() - egui::vec2(0.0, 8.0);
+    let t = ctx.input(|i| i.time) as f32;
+    let vivants = ploxions_natifs::cubion::cubions();
+    let arret = egui::Id::new("kions-arret");
+    // le temps de l'orbite ne passe pas pendant un survol (on attrape un kion immobile)
+    let (mut phase, dernier): (f32, f32) = ctx.data_mut(|d| d.get_temp(arret).unwrap_or((0.0, t)));
+    let survole = ["kion-rosa", "kion-bion"].iter().any(|k| ctx.memory(|m| m.area_rect(egui::Id::new(*k))).zip(ctx.pointer_hover_pos()).map(|(r, p)| r.contains(p)).unwrap_or(false));
+    if !survole { phase += (t - dernier).clamp(0.0, 0.1) * 0.22; }
+    ctx.data_mut(|d| d.insert_temp(arret, (phase, t)));
+    // (id, nom, ploxion, taille / 128, teinte, le gyroscope de qui, décalage sur l'orbite)
+    let objets: [(&str, &str, &str, f32, [f32; 3], Option<&str>, f32); 2] = [
+        ("kion-rosa", "◈ Rosa", "xerbots", 0.75, [70.0, 118.0, 128.0], Some("rosa"), 0.0),
+        ("kion-bion", "◇ bion-1", "cubion", 0.5, [150.0, 118.0, 66.0], Some("bion-1"), std::f32::consts::PI),
+    ];
+    for (id, nom, ploxion, echelle, teinte, gyro, dec) in objets {
+        let a = phase + dec;
+        let pos = centre_cube + egui::vec2(a.cos() * 104.0, a.sin() * 26.0 + (t * 1.1 + dec).sin() * 4.0) - egui::vec2(42.0, 40.0);
+        let vivant = gyro.and_then(|n| vivants.iter().find(|c| c.nom == n)).map(|c| c.imu);
+        let imu = vivant.unwrap_or([0.0, 0.0, (t * 14.0 + dec * 40.0) % 360.0]);
+        let mut clic = false;
+        egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).current_pos(pos).interactable(true).show(ctx, |ui| {
+            let (rect, rep) = ui.allocate_exact_size(egui::vec2(84.0, 92.0), egui::Sense::click());
+            let survol = rep.hovered();
+            let c = rect.center() - egui::vec2(0.0, 8.0);
+            let r = 31.0 * echelle;
+            // la caméra : un peu au-dessus, un peu de côté ; le bion : x à droite, y vers l'arrière, z en haut
+            let (ca, sa, cb, sb) = (0.5f32.cos(), 0.5f32.sin(), 0.45f32.cos(), 0.45f32.sin());
+            let vue = |v: [f32; 3]| -> [f32; 3] {
+                let w = ploxions_natifs::cubion::tourner(v, imu);
+                let (x, prof) = (w[0] * ca - w[1] * sa, w[0] * sa + w[1] * ca);
+                let y = -w[2];
+                [x, y * cb - prof * sb, y * sb + prof * cb]
+            };
+            let sommets: [[f32; 3]; 8] = [[-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.], [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.]];
+            let tv: Vec<[f32; 3]> = sommets.iter().map(|v| vue(*v)).collect();
+            let fs: [([usize; 4], [f32; 3]); 6] = [([0, 1, 2, 3], [0., 0., -1.]), ([4, 5, 6, 7], [0., 0., 1.]), ([0, 1, 5, 4], [0., -1., 0.]), ([3, 2, 6, 7], [0., 1., 0.]), ([0, 3, 7, 4], [-1., 0., 0.]), ([1, 2, 6, 5], [1., 0., 0.])];
+            let mut ordre: Vec<(f32, usize)> = fs.iter().enumerate().map(|(i, f)| (f.0.iter().map(|k| tv[*k][2]).sum::<f32>() / 4.0, i)).collect();
+            ordre.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let lumiere = [-0.45f32, -0.7, -0.55];
+            let p = ui.painter();
+            for (_, i) in ordre {
+                let (idx, n) = fs[i];
+                let nr = vue(n);
+                if nr[2] > 0.05 { continue; }
+                let l = (nr[0] * lumiere[0] + nr[1] * lumiere[1] + nr[2] * lumiere[2]).max(0.0);
+                let k = 0.28 + 0.72 * l;
+                let fond = Color32::from_rgb((teinte[0] * (0.45 + 0.55 * k)) as u8, (teinte[1] * (0.45 + 0.55 * k)) as u8, (teinte[2] * (0.45 + 0.55 * k)) as u8);
+                let pts: Vec<egui::Pos2> = idx.iter().map(|k| c + egui::vec2(tv[*k][0] * r, tv[*k][1] * r)).collect();
+                p.add(egui::Shape::convex_polygon(pts.clone(), fond, egui::Stroke::new(1.1f32, Color32::from_rgba_unmultiplied(230, 236, 240, if survol { 235 } else { 175 }))));
+                let c0 = pts.iter().fold(egui::Vec2::ZERO, |a, q| a + q.to_vec2()) / 4.0;
+                let inner: Vec<egui::Pos2> = pts.iter().map(|q| (c0 + (q.to_vec2() - c0) * 0.55).to_pos2()).collect();
+                p.add(egui::Shape::closed_line(inner, egui::Stroke::new(1.0f32, Color32::from_rgba_unmultiplied(225, 232, 238, (50.0 + 110.0 * k) as u8))));
+            }
+            let etat = if gyro.is_none() { "" } else if vivant.is_some() { " ●" } else { " ◌" };
+            p.text(egui::pos2(rect.center().x, rect.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, format!("{nom}{etat}"), egui::FontId::proportional(10.5), if survol { Color32::WHITE } else { CLAIR });
+            let aide = match (id, vivant.is_some()) { ("kion-rosa", true) => "Rosa : sa pose en direct (son gyroscope) · clic : les xerbots", ("kion-rosa", false) => "Rosa : son gyroscope ne répond pas (◌, xerbot1:8766) · clic : les xerbots", (_, true) => "bion-1 : sa pose en direct (le gyroscope) · clic : mon cubion", _ => "bion-1 : son gyroscope ne parle pas (◌) · clic : mon cubion" };
+            if rep.on_hover_text(aide).clicked() { clic = true; }
+        });
+        if clic { ouvrir_natif(ctx, ploxion); }
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(40));
+}
+
 /// Le corps de la fiche dans `ui` (la fenêtre au milieu, ou le centre du cadre en glyphes).
 /// Les ploxions qui vivent en natif dans xb labo (leur fiche = le ploxion lui-même, sur toute la place, sans description ni QR).
+/// (11.12) ouvrir un ploxion natif (ou une face du xerboxion : « xerbots ») dans la fenêtre du xerboxion, depuis le cadre ou une commande
+pub(crate) fn ouvrir_natif(ctx: &egui::Context, id: &str) {
+    let e = cube_etat();
+    if let Ok(mut e) = e.lock() {
+        e.ouvert = true;
+        if id == "xerbots" { e.face = 10; } else if id == "gardien" { e.face = 14; } else { e.face = 12; ctx.data_mut(|d| d.insert_temp(egui::Id::new("ploxion-natif-choisi"), id.to_string())); }
+    }
+    ctx.request_repaint();
+}
+
 pub(crate) fn ploxion_natif(id: Option<&str>) -> bool {
     matches!(id, Some("pourriture-4" | "xion" | "benchmark"))
 }
@@ -2704,6 +3207,13 @@ fn fiche_corps(ui: &mut egui::Ui, f: &Fiche, qr: Option<(egui::TextureId, f32)>)
     ui.horizontal(|ui| {
         if bouton_copier(ui, "copier l'adresse").clicked() {
             issue.copier = true;
+        }
+        let fichier = f.adresse.split('?').next().unwrap_or("").rsplit('/').next().map(|d| d.contains('.') && !d.ends_with(".html")).unwrap_or(false);
+        if fichier && ui.button("⇩ ici").on_hover_text("télécharger dans <xerboxion>/telechargements, sans navigateur").clicked() {
+            issue.telecharger = true;
+        }
+        if ui.button("◇ Brave").on_hover_text("ouvrir dans Brave (ta session xeroction y est peut-être)").clicked() {
+            issue.brave = true;
         }
         if ui.button("↗ navigateur").on_hover_text("le navigateur du système").clicked() {
             issue.naviguer = true;
@@ -2890,16 +3400,30 @@ fn pieces_ui(ui: &mut egui::Ui, m: &Message, base: &str, vignettes: &HashMap<i64
 impl eframe::App for AppLabo {
     /// la machine à tsoins : chaque évènement d'entrée, enregistré (mode xerboxion) ou rejoué
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // (10.12, RS-7 « le premier vrai ploxion : on va contrôler le xer ») : la main (xb mains) devient des évènements du xer, avant la
+        // machine à tsoins (ils sont enregistrés comme ceux du clavier et de la souris)
+        ploxions_natifs::mains::injecter(raw);
         crate::tsoin::crochet(raw);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::ecran::touches(ctx);
+        ploxions_natifs::mains::dessiner(ctx);   /* le curseur de la main, par-dessus tout (il s'efface sans main) */
+        ploxions_natifs::voix::dessiner(ctx);    /* (11.12) ce que xb voix entend, en sous-titre */
+        ploxions_natifs::mains::dessiner_cameras(ctx);   /* (11.12) les caméras de xb mains dans la vue, le babyfoot aussi */
+        crate::medias::fenetres_xerbots(ctx);            /* (11.12) les appareils ouverts dans leur fenêtre (⧉) */
+        // (07.12, RS-7 : « zoomer et dézoomer le xer avec Ctrl+molette, tout ») : le zoom de toute la fenêtre, de 0,4 à 3
+        let z = ctx.input(|i| if i.modifiers.command { i.zoom_delta() } else { 1.0 });
+        if (z - 1.0).abs() > 0.001 {
+            ctx.set_zoom_factor((ctx.zoom_factor() * z).clamp(0.4, 3.0));
+        }
         if let Some(x) = self.cadre.take() {
             let x = self.update_cadre(ctx, x);
             self.cadre = Some(x);
             // le cube (le xerboxion), π et le menu d'Échap, aussi dans le cadre en glyphes
             self.cube_ui(ctx);
+            kions_flottants(ctx);
+            crate::portail::appliquer(ctx);
             self.pi_ui(ctx);
             self.xerminal_ui(ctx);
             if crate::ecran::menu_ui(ctx) {
@@ -2910,21 +3434,37 @@ impl eframe::App for AppLabo {
         self.trame += 1;
         // Échap, décidé avant les widgets : egui a déjà retiré le focus d'un champ quitté par Échap, saisie_avant s'en souvient
         let echap = echap_ferme(ctx.input(|i| i.key_pressed(Key::Escape)), self.saisie_avant, champ_actif(ctx));
-        self.recevoir(ctx);
-        self.deposer_si_lache(ctx);
-        self.capturer(ctx);
-        self.haut_ui(ctx);
-        self.bandeaux_ui(ctx);
-        self.ecrire_ui(ctx);
-        self.ploxions_ui(ctx);
-        self.coord_ui(ctx);
-        self.fiche_ui(ctx);
-        self.cube_ui(ctx);
-        self.xerminal_ui(ctx);
-        if crate::ecran::menu_ui(ctx) {
-            self.cube_tmux();
+        // (07.12, RS-7 : « c'est catastrophique, le xer ne répondait plus ; un benchmark du système entier ») : chaque partie de la trame
+        // est chronométrée ; une trame de plus de 50 ms s'écrit dans etat/xb-labo-lenteurs.log avec la partie fautive ; F3 montre le tableau
+        let t0 = Instant::now();
+        let mut parts: Vec<(&'static str, f32)> = Vec::with_capacity(16);
+        macro_rules! mesure {
+            ($nom:expr, $e:expr) => {{
+                let t = Instant::now();
+                let r = $e;
+                parts.push(($nom, t.elapsed().as_secs_f32() * 1000.0));
+                r
+            }};
         }
-        self.grand_ui(ctx);
+        mesure!("recevoir", self.recevoir(ctx));
+        mesure!("deposer", self.deposer_si_lache(ctx));
+        mesure!("coller", self.coller(ctx));
+        mesure!("capturer", self.capturer(ctx));
+        mesure!("haut", self.haut_ui(ctx));
+        mesure!("bandeaux", self.bandeaux_ui(ctx));
+        mesure!("ecrire", self.ecrire_ui(ctx));
+        mesure!("ploxions", self.ploxions_ui(ctx));
+        mesure!("coord", self.coord_ui(ctx));
+        mesure!("fiche", self.fiche_ui(ctx));
+        mesure!("cube", self.cube_ui(ctx));
+        mesure!("kions", kions_flottants(ctx));
+        mesure!("portail", crate::portail::appliquer(ctx));
+        mesure!("xerminal", self.xerminal_ui(ctx));
+        if mesure!("menu", crate::ecran::menu_ui(ctx)) {
+            mesure!("cube_tmux", self.cube_tmux());
+        }
+        mesure!("grand", self.grand_ui(ctx));
+        banc::trame(ctx, t0.elapsed().as_secs_f32() * 1000.0, &parts);
         if echap {
             if self.grand.is_some() {
                 self.grand = None;

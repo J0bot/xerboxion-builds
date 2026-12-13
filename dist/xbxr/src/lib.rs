@@ -2,3 +2,4 @@
 //! Testable seule : `cargo test --lib --no-default-features`.
 pub mod morceau;
 pub mod univers;
+pub mod solidcraft;   // (10.12) l'export SolidCraft (.sc) de ce qu'on modélise avec les mains

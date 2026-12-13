@@ -65,3 +65,17 @@ pub fn lancer() -> i32 {
     if !t.contains("pub ") { println!("  {}", term::pale("pas encore de clé ? sur ta clé USB : gpg --homedir E:\\gnupg --quick-gen-key \"RS-7\" ed25519 sign,cert ; puis xb xion cle ma-cle.asc (la publique)")); }
     0
 }
+
+/// (07.12) Lancer gpg et lire sa sortie SANS tuyau : sa sortie va dans un fichier. Un tuyau reste ouvert tant que l'agent de gpg (lancé au
+/// premier appel, gpg-agent ou keyboxd) vit, et l'attendre bloquait xb pour toujours. Rend (réussi, stdout).
+pub fn sortie(args: &[&std::ffi::OsStr]) -> Option<(bool, Vec<u8>)> {
+    use std::process::Stdio;
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let f = crate::conf::home().join("etat").join(format!("gpg-{}-{n}.out", std::process::id()));
+    let _ = std::fs::create_dir_all(f.parent()?);
+    let fic = std::fs::File::create(&f).ok()?;
+    let st = cmd().args(args).stdin(Stdio::null()).stdout(fic).stderr(Stdio::null()).status().ok();
+    let b = std::fs::read(&f).unwrap_or_default();
+    let _ = std::fs::remove_file(&f);
+    st.map(|s| (s.success(), b))
+}

@@ -98,10 +98,14 @@ pub fn ouvrir_navigateur(lien: &str) {
 }
 
 /// Le jeton approuvé (et ce qui vient avec : compte, nom_compte, scopes), ou l'erreur à dire.
-pub fn approuver(url: &str, nom: &str, droits: &[&str]) -> Result<Value, String> {
+pub fn approuver(url: &str, nom: &str, droits: &[&str]) -> Result<Value, String> { approuver_avec(url, nom, droits, false) }
+
+/// (12.12, RS-7 « si je fais xb login, vu que je suis un xeroction, j'ai accès direct à tout ; pas besoin de faire un jeton ou une
+/// confirmation de plus ») : `tout` demande tous les droits en une seule approbation (un compte admin seulement côté labo)
+pub fn approuver_avec(url: &str, nom: &str, droits: &[&str], tout: bool) -> Result<Value, String> {
     let s = secret();
     let a = agent(20);
-    let (code, d) = requete(a.post(&format!("{url}/px/miroir/enroler")), Some(&json!({ "nom": nom, "secret": s, "droits": droits })))
+    let (code, d) = requete(a.post(&format!("{url}/px/miroir/enroler")), Some(&json!({ "nom": nom, "secret": s, "droits": droits, "tout": tout })))
         .map_err(|e| format!("réseau : {e} ({url})"))?;
     if code != 201 {
         let err = d.get("error").and_then(|v| v.as_str()).unwrap_or("");
@@ -162,12 +166,22 @@ pub fn init(o: Init) -> Result<(), String> {
     }
     println!("{} : ton dossier xerboxion : {}", term::cyan(&format!("{} xb {VERSION}", term::sym("◇", "<>"))), conf::home().display());
     let mut miroir: Option<Value> = avant.get("miroir").cloned();
+    let mut tous_les_droits: Option<Value> = None;
     let jeton = match o.jeton.clone().or_else(|| std::env::var("XB_JETON").ok().filter(|s| !s.is_empty())) {
         Some(j) => j,
         None => {
             let nom: String = o.nom.clone().unwrap_or_else(nom_machine).chars().take(60).collect();
-            let j = approuver(&url, &nom, &["atelier", "miroir"])?;
+            // (12.12) en xeroction : une seule approbation, tous les droits (coord, le chaoxion, les appareils) ; xb coord, le chaoxion,
+            // xb labo s'en servent sans rien redemander ; xb logout les retire tous
+            let tout = crate::modes::niveau_de(&avant) == "xeroction" || std::env::var("XB_TOUT").map(|v| v == "1").unwrap_or(false);
+            let droits: &[&str] = if tout { &["atelier", "miroir", "coord.moteur", "coord.envoyer", "chaoxion", "appareils.lire"] } else { &["atelier", "miroir"] };
+            if tout { println!("  {} xeroction : une seule approbation, tous les droits", term::vert("◆")); }
+            let j = approuver_avec(&url, &nom, droits, tout)?;
             let jeton = j["jeton"].as_str().unwrap_or("").to_string();
+            let scopes: Vec<String> = j["scopes"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(String::from)).collect()).unwrap_or_default();
+            if scopes.iter().any(|d| d == "coord.moteur") {
+                tous_les_droits = Some(json!({ "url": url, "jeton": jeton, "droits": scopes, "compte": j["compte"], "nom_compte": j["nom_compte"], "depuis": conf::maintenant() }));
+            }
             if j["scopes"].as_array().map(|a| a.iter().any(|x| x == "miroir")).unwrap_or(false) {
                 miroir = Some(json!({ "url": url, "jeton": jeton, "compte": j["compte"], "nom_compte": j["nom_compte"], "depuis": conf::maintenant() }));
             }
@@ -203,6 +217,10 @@ pub fn init(o: Init) -> Result<(), String> {
     let mut k = avant.clone();
     k.insert("url".into(), json!(url));
     k.insert("jeton".into(), json!(jeton));
+    if let Some(t) = &tous_les_droits {
+        k.insert("coord".into(), t.clone());
+        k.insert("chaoxion".into(), t.clone());
+    }
     if let Some(m) = miroir {
         k.insert("miroir".into(), m);
     }

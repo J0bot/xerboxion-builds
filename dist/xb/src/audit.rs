@@ -215,22 +215,26 @@ fn mesurer_securite() -> Value {
         if s.is_empty() { "aucun motif de secret dans les fichiers suivis par git".into() } else { format!("{} fichier(s) : {}", s.len(), s.join(" · ")) },
         "haute",
     ));
-    let attendus = ["22", "80", "443", "25", "2222", "22000"]; // 22000 = Syncthing, ouvert exprès (la synchro)
-    let p = ports_publics().unwrap_or_default();
-    let mesurable = !p.is_empty();
-    // un port publié par Docker mais bloqué dans DOCKER-USER (xb-ports-fermes.sh) n'est pas ouvert sur Internet
-    let bloques = ports_bloques();
-    let en_trop: Vec<&String> = p.iter().filter(|x| !attendus.contains(&x.as_str()) && !bloques.contains(*x)).collect();
-    c.push(controle(
-        "Seuls les ports prévus écoutent sur Internet",
-        if mesurable { Some(en_trop.is_empty()) } else { None },
-        format!("à l'écoute : {} ; bloqués par le pare-feu (DOCKER-USER) : {} ; ouverts en plus des prévus (22, 80, 443, 25, 2222, 22000 Syncthing) : {}", p.join(", "), if bloques.is_empty() { "aucun".to_string() } else { bloques.join(", ") }, if en_trop.is_empty() { "aucun".into() } else { en_trop.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ") }),
-        "haute",
-    ));
-    let swap = std::fs::read_to_string("/proc/swaps").map(|t| t.lines().count() > 1).ok();
-    c.push(controle("Swap actif (anti-gel)", swap, "/proc/swaps".into(), "moyenne"));
-    c.push(controle("earlyoom actif (anti-gel)", actif("earlyoom", false), "tue le plus gros avant que la machine gèle".into(), "moyenne"));
-    c.push(controle("fail2ban actif", actif("fail2ban", false), "bloque les essais de mots de passe SSH".into(), "moyenne"));
+    // (07.12, RS-7 : xb audit sous Windows montrait des « ? ») : les ports, le swap, earlyoom et fail2ban sont des contrôles de serveur
+    // Linux ; sous Windows, ils ne concernent pas cette machine
+    if !cfg!(windows) {
+        let attendus = ["22", "80", "443", "25", "2222", "22000"]; // 22000 = Syncthing, ouvert exprès (la synchro)
+        let p = ports_publics().unwrap_or_default();
+        let mesurable = !p.is_empty();
+        // un port publié par Docker mais bloqué dans DOCKER-USER (xb-ports-fermes.sh) n'est pas ouvert sur Internet
+        let bloques = ports_bloques();
+        let en_trop: Vec<&String> = p.iter().filter(|x| !attendus.contains(&x.as_str()) && !bloques.contains(*x)).collect();
+        c.push(controle(
+            "Seuls les ports prévus écoutent sur Internet",
+            if mesurable { Some(en_trop.is_empty()) } else { None },
+            format!("à l'écoute : {} ; bloqués par le pare-feu (DOCKER-USER) : {} ; ouverts en plus des prévus (22, 80, 443, 25, 2222, 22000 Syncthing) : {}", p.join(", "), if bloques.is_empty() { "aucun".to_string() } else { bloques.join(", ") }, if en_trop.is_empty() { "aucun".into() } else { en_trop.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ") }),
+            "haute",
+        ));
+        let swap = std::fs::read_to_string("/proc/swaps").map(|t| t.lines().count() > 1).ok();
+        c.push(controle("Swap actif (anti-gel)", swap, "/proc/swaps".into(), "moyenne"));
+        c.push(controle("earlyoom actif (anti-gel)", actif("earlyoom", false), "tue le plus gros avant que la machine gèle".into(), "moyenne"));
+        c.push(controle("fail2ban actif", actif("fail2ban", false), "bloque les essais de mots de passe SSH".into(), "moyenne"));
+    }
     // la garde de l'image n'existe que là où tourne le labo (le VPS) ; ailleurs, le contrôle ne s'applique pas
     let labo_ici = home().join("labo/my_website2/ops/garde-image.sh").is_file();
     if labo_ici { c.push(controle("La garde de l'image tourne", actif("xerboxion-garde-image.timer", true), "l'image du labo jamais en retard sur le code (incident du 06.12)".into(), "moyenne")); }
